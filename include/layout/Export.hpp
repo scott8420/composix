@@ -220,6 +220,21 @@ using ImageSource = std::function<cairo_surface_t*(const core::Asset& a, double 
 // w x h, rows packed. The print PDF embeds them as they are (DeviceCMYK)
 // instead of the surface's RGB.
 inline constexpr const char* kCmykMime = "application/x-composix-cmyk";
+// s371: a placed PDF (Klimt's go-to format) comes as a cairo RECORDING
+// surface -- its first page drawn by poppler, vectors and type kept -- whose
+// extents are the page in points, carrying this mime data: the file's path.
+// The plain PDF replays it as vectors; the print PDF carries the page itself
+// (a plate form) -- except PDF/X-1a, and wherever pixels are needed, which
+// take it as an image (as_image).
+inline constexpr const char* kPdfMime = "application/x-composix-pdf";
+// s371: a picture's size -- an image's pixels, a recording's extents (points).
+bool picture_size(cairo_surface_t* s, double& w, double& h);
+// s371: the picture as an IMAGE surface (a new reference): an image as it is;
+// a recording drawn for `want_w` x `want_h` points at `ppi` (at most 8000 px a
+// side). nullptr when it can't be had.
+cairo_surface_t* as_image(cairo_surface_t* s, double want_w, double want_h, double ppi = 300);
+// s371: the placed PDF's path, when this is one ("" otherwise).
+std::string pdf_source(cairo_surface_t* s);
 
 // s020: one page (or master) as the cairo writer draws it -- its masters'
 // items, then its own: fills, text, images, strokes -- in its own points

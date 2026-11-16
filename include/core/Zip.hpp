@@ -18,5 +18,8 @@ std::vector<std::string> names(const std::string& zip);
 bool        gzipped(const std::string& bytes);
 std::string gunzip(const std::string& bytes, bool* ok = nullptr);
 std::string make_stored(const std::vector<std::pair<std::string, std::string>>& files);
+// s367: a zip whose entries are deflated -- but the first `stored` of them,
+// kept as they are (an EPUB's mimetype must be the first entry, stored).
+std::string make(const std::vector<std::pair<std::string, std::string>>& files, std::size_t stored = 0);
 
 }  // namespace composix::core::zip

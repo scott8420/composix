@@ -16,6 +16,7 @@
 // Headers / footers and the chapters' sections: s237.
 #include "core/Doc.hpp"
 #include "core/Odt.hpp"
+#include "core/Folio.hpp"   // s370
 
 #include <functional>
 #include <string>
@@ -53,5 +54,11 @@ struct OdtOptions {
 // there's nothing to make a document of.
 bool import_odt(core::Doc& d, const core::odt::Book& b, OdtInfo* info = nullptr, const OdtOptions& opt = {},
                 std::string* err = nullptr);
+
+// s370: a Folio project (its folder) made a document -- core::folio::read's
+// book set by import_odt; the body text hyphenated (justified, as Folio
+// sets it). `folio` (when given): what the manuscript held.
+bool import_folio(core::Doc& d, const std::string& dir, OdtInfo* info = nullptr, core::folio::Info* folio = nullptr,
+                  const OdtOptions& opt = {}, std::string* err = nullptr);
 
 }  // namespace composix::layout

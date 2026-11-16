@@ -43,6 +43,8 @@ Shell::Shell()
 Shell::~Shell() {
     m_work_poll.disconnect();   // s108
     if (m_flow_thread.joinable()) m_flow_thread.join();   // s106
+    m_fit_timer.disconnect();                             // s362
+    if (m_fit_thread.joinable()) m_fit_thread.join();
     if (m_ctx_menu) m_ctx_menu->unparent();
     if (m_nav_menu) m_nav_menu->unparent();   // s279
     if (m_xref_pop) m_xref_pop->unparent();   // s128

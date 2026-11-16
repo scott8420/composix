@@ -152,6 +152,73 @@ void Shell::on_import_odt() {  // handler
     });
 }
 
+// s370: a Folio project -- its folder picked, read on a worker (as an ODT is,
+// through the same book), shown, and said what it held.
+void Shell::on_import_folio() {  // handler
+    auto dialog = Gtk::FileDialog::create();
+    dialog->set_title("Import a Folio project (its .folio folder)");
+    dialog->select_folder(*this, [this, dialog](const Glib::RefPtr<Gio::AsyncResult>& result) {
+        std::string dir;
+        try {
+            auto f = dialog->select_folder_finish(result);
+            if (f) dir = f->get_path();
+        } catch (const Glib::Error& e) {
+            if (auto lg = log::get(log::Area::Io)) lg->info("import folio: dismissed ({})", e.what());
+            return;
+        }
+        if (dir.empty()) return;
+        confirm_discard([this, dir] { import_folio_dir(dir); });
+    });
+}
+
+void Shell::import_folio_dir(const std::string& dir) {  // helper
+    struct Out {
+        core::Doc          doc;
+        layout::FlowCache  flows;
+        layout::OdtInfo    info;
+        core::folio::Info  folio;
+        std::string        err;
+        bool               ok = false;
+    };
+    auto out = std::make_shared<Out>();
+    const std::string name = Glib::path_get_basename(dir);
+    busy_thread("Importing \u201c" + name + "\u201d", "Reading its manuscript\u2026",
+        [out, dir](const Report& report) {
+            layout::OdtOptions o;
+            o.progress = [&](double f, const std::string& line) { report(0.05 + 0.7 * f, line); };
+            out->ok = layout::import_folio(out->doc, dir, &out->info, &out->folio, o, &out->err);
+            if (!out->ok) return;
+            const auto pages = out->doc.pages().size();
+            layout::flow_all(out->doc, out->flows, [&](int done, int total) {
+                report(0.75 + 0.25 * done / std::max(1, total), "Laying out page " +
+                       std::to_string(std::max<std::size_t>(1, pages * static_cast<std::size_t>(done) / static_cast<std::size_t>(std::max(1, total)))) +
+                       " of " + std::to_string(pages) + "\u2026");
+            });
+        },
+        "Showing it\u2026",
+        [this, out, name] {
+            if (!out->ok) {
+                alert("Couldn\u2019t import \u201c" + name + "\u201d", out->err.empty() ? "It isn't a Folio project." : "It has " + out->err + ".");
+                return;
+            }
+            adopt(out->doc, "", &out->flows);
+            set_dirty(true);   // not saved anywhere yet: Save As asks where
+            const auto& f = out->folio;
+            std::string detail = "\u201c" + f.title + "\u201d" + (f.author.empty() ? std::string() : " by " + f.author) + ": " +
+                                 std::to_string(out->doc.pages().size()) + " pages, " + std::to_string(f.chapters) +
+                                 (f.chapters == 1 ? " chapter, " : " chapters, ") + std::to_string(f.scenes) + (f.scenes == 1 ? " scene, " : " scenes, ") +
+                                 std::to_string(f.words) + " words.";
+            if (f.empty_chapters) detail += "\n\u2022 " + std::to_string(f.empty_chapters) + (f.empty_chapters == 1 ? " chapter has" : " chapters have") +
+                                            " no words yet -- its heading is set, on a page of its own.";
+            if (f.left_out) detail += "\n\u2022 " + std::to_string(f.left_out) + (f.left_out == 1 ? " part" : " parts") + " marked not for export left out.";
+            detail += "\nA 6 \u00d7 9 in book: the Document item\u2019s Book size changes it. Its styles are Folio's (Body Text, Centered) and a book's "
+                      "(Heading 1, Subtitle, Scene Break, Title...).";
+            alert("Imported \u201c" + name + "\u201d", detail);
+            if (auto lg = log::get(log::Area::Io))
+                lg->info("import folio '{}': {} chapters, {} scenes, {} words", name, f.chapters, f.scenes, f.words);
+        });
+}
+
 namespace { Gtk::Label* label(const std::string& text); }   // (below)
 
 // s247: how an ODT comes in -- its pictures (a folder of their own, a folder

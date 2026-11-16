@@ -113,7 +113,7 @@ void mark_typed(std::vector<Field>& fields, double doc_unit = kPt) {
         {"dnote_rule_w", 1, 0.1, 6}, {"dnote_space", 1, 0, 36},   // s118
         {"dtrim", 72, 36, 5000}, {"dbleed", 72, 0, 72},   // s066
         {"msize", 72, 36, 5000}, {"mbleed", 72, 0, 72}, {"dpsize", 72, 36, 5000},   // s148; s354
-        {"mgrid", 1, 0, 144}, {"split_gutter", 1, 0, 500}, {"autosize_min", 1, 0, 20000},   // s254   // s183   // s150 (Scott): a baseline grid of any measure, the presets beside
+        {"mgrid", 1, 0, 144}, {"split_gutter", 1, 0, 500}, {"drop_gap", 1, 0, 72}, {"autosize_min", 1, 0, 20000},   // s254   // s183   // s150 (Scott): a baseline grid of any measure, the presets beside
         {"pic_off", 72, -20000, 20000},   // s076
         {"plindent", 1, 0, 1000}, {"prindent", 1, 0, 1000}, {"pfindent", 1, -1000, 1000}, {"pbefore", 1, 0, 1000}, {"pafter", 1, 0, 1000},   // s093
         {"ptop", 72, 0, 5000}, {"pbottom", 72, 0, 5000}, {"pinside", 72, 0, 5000}, {"poutside", 72, 0, 5000}};   // s062
@@ -121,12 +121,13 @@ void mark_typed(std::vector<Field>& fields, double doc_unit = kPt) {
         for (const auto& t : typed)
             if (f.edit == t.key) { f.unit = t.unit == 72 ? doc_unit : t.unit; f.lo = t.lo; f.hi = t.hi; }
     // s071: tints and opacity -- percentages typed, the presets beside.
-    struct P { const char* key; double lo; };
+    struct P { const char* key; double lo, hi = 100; };
     static const P pct[] = {{"fill_tint", 1}, {"stroke_tint", 1}, {"color_tint", 1}, {"col_rule_tint", 1},
-                            {"rule_a_t", 1}, {"rule_b_t", 1}, {"opacity", 0}, {"cell_tint", 5}};   // s337: a cell's fill
+                            {"rule_a_t", 1}, {"rule_b_t", 1}, {"opacity", 0}, {"cell_tint", 5},   // s337: a cell's fill
+                            {"hscale", kMinHScale, kMaxHScale}, {"lhscale", kMinHScale, kMaxHScale}};   // s366 (K3)
     for (auto& f : fields)
         for (const auto& p : pct)
-            if (f.edit == p.key) { f.percent = true; f.lo = p.lo; f.hi = 100; }
+            if (f.edit == p.key) { f.percent = true; f.lo = p.lo; f.hi = p.hi; }
 }
 
 std::string style_name(const Doc& d, const Doc::Id& id) {
@@ -181,15 +182,15 @@ std::string style_group(const Field& f) {
     static const std::map<std::string, std::string> by_edit{
         {"font", "Text"}, {"ssize", "Text"}, {"leading", "Text"}, {"bold", "Text"}, {"italic", "Text"}, {"nobreak", "Text"},
         {"color", "Text"}, {"color_tint", "Text"}, {"clang", "Text"},
-        {"track", "Character"}, {"bshift", "Character"}, {"cpos", "Character"}, {"ccase", "Character"}, {"uline", "Character"},
+        {"track", "Character"}, {"hscale", "Character"}, {"bshift", "Character"}, {"cpos", "Character"}, {"ccase", "Character"}, {"uline", "Character"},
         {"strike", "Character"},   // s263
         {"ot_liga", "OpenType"}, {"ot_kern", "OpenType"}, {"ot_fig", "OpenType"}, {"ot_figsp", "OpenType"}, {"ot_dlig", "OpenType"},
         {"ot_frac", "OpenType"}, {"ot_ordn", "OpenType"}, {"ot_swsh", "OpenType"}, {"ot_sset", "OpenType"},   // s267
         {"align", "Paragraph"}, {"before", "Paragraph"}, {"after", "Paragraph"}, {"top_space", "Paragraph"}, {"lindent", "Paragraph"}, {"rindent", "Paragraph"},
         {"findent", "Paragraph"}, {"indent_after", "Paragraph"}, {"tabs", "Paragraph"}, {"drop_lines", "Paragraph"},
-        {"drop_chars", "Paragraph"}, {"span", "Paragraph"}, {"split_gutter", "Paragraph"}, {"split_run", "Paragraph"},
+        {"drop_chars", "Paragraph"}, {"drop_gap", "Paragraph"}, {"span", "Paragraph"}, {"split_gutter", "Paragraph"}, {"split_run", "Paragraph"},
         {"align_grid", "Flow"}, {"hyphenate", "Flow"}, {"lang", "Flow"}, {"hyph_limit", "Flow"}, {"hyph_shortest", "Flow"}, {"hyph_last_word", "Flow"},
-        {"keep_next", "Flow"}, {"keep_lines", "Flow"}, {"pstart", "Flow"},
+        {"keep_next", "Flow"}, {"keep_lines", "Flow"}, {"pstart", "Flow"}, {"contents", "Flow"},
         {"list_type", "List"}, {"list_bullet", "List"}, {"list_num", "List"}, {"list_cont", "List"}, {"list_level", "List"},
         {"list_parent", "List"}, {"list_mstyle", "List"},
         {"list_hang", "List"},
@@ -348,6 +349,9 @@ Outline project(const Doc& d, const std::string& dir, const std::vector<std::str
         std::vector<Field> f{title, author, psize, preset, language, run_row(0), run_row(1),
                              {"Text reflow", !st.reflow ? "Off" : st.reflow_trim ? "Adds and removes pages" : "Adds pages", "dreflow",   // s255
                               {{"1", "Adds pages"}, {"2", "Adds and removes pages"}, {"0", "Off"}}},   // s256
+                             {"Fit limit", "\u00b1" + std::to_string(static_cast<int>(std::lround(st.fit_limit))) + "/1000 em", "dfit_limit",   // s358 (WK1)
+                              {{"5", "\u00b15/1000 em"}, {"10", "\u00b110/1000 em"}, {"15", "\u00b115/1000 em"}, {"20", "\u00b120/1000 em"}, {"30", "\u00b130/1000 em"}}},
+                             {"Fit as you work", st.fit_live ? "On" : "Off", "dfit_live", {{"1", "On"}, {"0", "Off"}}},   // s362 (WK1)
                              {"Grid shows", st.grid_view <= 0 ? "At any zoom" : "From " + std::to_string(st.grid_view) + "%", "dgrid_view",   // s353 (G4)
                               {{"0", "At any zoom"}, {"50", "From 50%"}, {"75", "From 75%"}, {"100", "From 100%"}, {"150", "From 150%"}}},
                              {"Units", unit_label(U), "dunits",   // s073
@@ -636,6 +640,11 @@ Outline project(const Doc& d, const std::string& dir, const std::vector<std::str
                 std::vector<Choice> tr{{"0", none}};
                 for (const double v : {-50.0, -25.0, -10.0, 10.0, 25.0, 50.0, 100.0, 200.0}) tr.push_back({num(v), num(v)});
                 f.push_back({"Tracking", s.tracking == 0 ? none : num(s.tracking) + " /1000 em", "track", tr});
+                {   // s366 (K3): horizontal scale (a character style's 100%: its paragraph's)
+                    std::vector<Choice> hs{{"100", para ? "100%" : "Inherit"}};
+                    for (const double v : {50.0, 70.0, 80.0, 90.0, 95.0, 105.0, 110.0, 120.0, 150.0, 200.0}) hs.push_back({num(v), num(v) + "%"});
+                    f.push_back({"Horizontal scale", s.hscale == 100 ? (para ? "100%" : "Inherit") : num(s.hscale) + "%", "hscale", hs});
+                }
                 std::vector<Choice> bs{{"0", none}};
                 for (const double v : {-3.0, -2.0, -1.0, 1.0, 2.0, 3.0}) bs.push_back({num(v), num(v) + " pt"});
                 f.push_back({"Baseline shift", s.shift == 0 ? none : num(s.shift) + " pt", "bshift", bs});
@@ -671,8 +680,12 @@ Outline project(const Doc& d, const std::string& dir, const std::vector<std::str
                 // s029: drop cap.
                 f.push_back({"Drop cap", s.drop_lines >= 2 ? std::to_string(s.drop_lines) + " lines" : "None", "drop_lines",
                              {{"0", "None"}, {"2", "2 lines"}, {"3", "3 lines"}, {"4", "4 lines"}, {"5", "5 lines"}}});
-                if (s.drop_lines >= 2)
+                if (s.drop_lines >= 2) {
                     f.push_back({"Drop letters", std::to_string(s.drop_chars), "drop_chars", {{"1", "1"}, {"2", "2"}, {"3", "3"}}});
+                    std::vector<Choice> gc{{"-1", "Automatic"}};   // s374c: the space after the cap
+                    for (double v : {2.0, 3.6, 6.0, 9.0}) gc.push_back({pts(v), pt(v)});
+                    f.push_back({"Drop gap", s.drop_gap < 0 ? "Automatic" : pt(s.drop_gap), "drop_gap", gc});
+                }
                 // s166: across all the frame's columns.
                 // s183: or split into sub-columns (a one-column frame's).
                 f.push_back({"Span columns",
@@ -715,6 +728,9 @@ Outline project(const Doc& d, const std::string& dir, const std::vector<std::str
                 static const std::vector<Choice> starts{{"0", "Anywhere"}, {"1", "Next column"}, {"2", "Next frame"},
                                                         {"3", "Next page"}, {"4", "Next right-hand page"}, {"5", "Next left-hand page"}};
                 f.push_back({"Start", starts[static_cast<std::size_t>(s.start)].label, "pstart", starts});
+                // s374: its level in the book's contents (the EPUB's nav).
+                static const std::vector<Choice> cl{{"0", "Not in contents"}, {"1", "Level 1"}, {"2", "Level 2"}, {"3", "Level 3"}};
+                f.push_back({"Contents level", cl[static_cast<std::size_t>(std::clamp(s.contents, 0, 3))].label, "contents", cl});
                 // s045: bullets and numbering.
                 static const std::vector<Choice> lt{{"0", "None"}, {"1", "Bullets"}, {"2", "Numbers"}};
                 f.push_back({"List", lt[static_cast<std::size_t>(s.list.type)].label, "list_type", lt});
@@ -1557,6 +1573,9 @@ void word_rows(std::vector<Field>& out, const Doc& d, const Story& stv, TextPos 
             std::vector<Choice> tr{{"style", "Style's"}, {"0", "0"}};
             for (const double v : {-50.0, -25.0, -10.0, 10.0, 25.0, 50.0, 100.0, 200.0}) tr.push_back({num(v), num(v)});
             out.push_back({"Tracking", l.tracking ? num(*l.tracking) + " /1000 em" : "Style's", "ltrack", tr});
+            std::vector<Choice> hs{{"style", "Style's"}, {"100", "100%"}};   // s366 (K3)
+            for (const double v : {50.0, 70.0, 80.0, 90.0, 95.0, 105.0, 110.0, 120.0, 150.0, 200.0}) hs.push_back({num(v), num(v) + "%"});
+            out.push_back({"Horizontal scale", l.hscale ? num(*l.hscale) + "%" : "Style's", "lhscale", hs});
             std::vector<Choice> bs{{"style", "Style's"}, {"0", "0 pt"}};
             for (const double v : {-3.0, -2.0, -1.0, 1.0, 2.0, 3.0}) bs.push_back({num(v), num(v) + " pt"});
             out.push_back({"Baseline shift", l.shift ? num(*l.shift) + " pt" : "Style's", "lshift", bs});

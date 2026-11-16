@@ -134,6 +134,36 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     add_action("index-mark", [this] { on_index_mark(); });     // s138
     add_action("edit-index", [this] { on_edit_index(); });
     add_action("new-index", [this] { on_new_index(); });
+    add_action("fit-composition", [this] { on_fit_composition(); });   // s358 (WK1)
+    add_action_bool("fit-live", [this] {   // s362 (WK1): the document's setting; the check follows it (update_undo_ui)
+        core::doc::set_fit_live(m_journal, m_doc, !m_doc.settings().fit_live);
+    }, false);
+    {   // s359 (WK1): the band right-clicked -- a fit accepted / rejected, a problem fitted or kept together
+        const auto settle = [this](bool accept, bool all) {
+            if (m_fit_at.story.empty()) return;
+            const std::vector<int> paras = all ? std::vector<int>{} : std::vector<int>{m_fit_at.para};
+            if (core::doc::settle_fits(m_journal, m_doc, m_fit_at.story, paras, accept)) m_canvas_view.canvas().model_changed();
+            m_fit_at = {};
+        };
+        add_action("fit-accept", [settle] { settle(true, false); });
+        add_action("fit-reject", [settle] { settle(false, false); });
+        add_action("fit-accept-all", [settle] { settle(true, true); });
+        add_action("fit-reject-all", [settle] { settle(false, true); });
+        add_action("fit-this", [this] {
+            if (m_fit_at.story.empty()) return;
+            const auto at = m_fit_at;
+            m_fit_at = {};
+            on_fit_composition(at.story, at.para);
+        });
+        add_action("fit-keep", [this] {
+            if (m_fit_at.story.empty()) return;
+            const int p = m_fit_at.para;
+            if (core::doc::set_para_local(m_journal, m_doc, m_fit_at.story, {p, 0}, {p, 0}, "Keep Lines Together",
+                                          [](core::ParaLocal& o) { o.keep_lines = 2; }))
+                m_canvas_view.canvas().model_changed();
+            m_fit_at = {};
+        });
+    }
     add_action("edit-footnote", [this] {
         int p = 0, k = 0;
         auto& c = m_canvas_view.canvas();
@@ -146,6 +176,7 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     add_action("open-sample",   sigc::mem_fun(*this, &Shell::on_sample));   // s019
     add_action("open-big-book", sigc::mem_fun(*this, &Shell::on_big_book)); // s100
     add_action("import-odt", sigc::mem_fun(*this, &Shell::on_import_odt));   // s238
+    add_action("import-folio", sigc::mem_fun(*this, &Shell::on_import_folio));   // s370
     add_action("open",          sigc::mem_fun(*this, &Shell::on_open));
     add_action("close-project", sigc::mem_fun(*this, &Shell::on_close_project));   // s145
     add_action("start",         [this] { show_start(); });   // s064
@@ -288,6 +319,7 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     bind_context_actions();   // s074
     bind_path_actions();      // s214
     add_action("export-pdf",    sigc::mem_fun(*this, &Shell::on_export_pdf));   // s013
+    add_action("export-epub",   sigc::mem_fun(*this, &Shell::on_export_epub));  // s369
     add_action("color-report",  sigc::mem_fun(*this, &Shell::on_color_report));   // s053
     add_action("dump-registry", sigc::mem_fun(*this, &Shell::on_dump_registry));
     add_action("about",         sigc::mem_fun(*this, &Shell::on_about));
@@ -325,6 +357,13 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     m_act_fwd = add_action("go-forward", sigc::mem_fun(*this, &Shell::on_go_forward));   // s068
     add_action("prev-spread", [this] { step_spread(-1); });   // s277: the head's < >
     add_action("next-spread", [this] { step_spread(+1); });
+    // s361 (NV1, Scott): the first / last spread; Alt+Left / Right -- with pages
+    // open, the spread before / after (always: Back went "all the way out",
+    // Forward took a Back trail first); elsewhere Back / Forward as before.
+    add_action("first-spread", [this] { step_spread(-1000000); });
+    add_action("last-spread", [this] { step_spread(+1000000); });
+    add_action("nav-left", [this] { if (!step_spread(-1)) on_go_up(); });
+    add_action("nav-right", [this] { if (!step_spread(+1)) on_go_forward(); });
     add_action("go-to-page", sigc::mem_fun(*this, &Shell::on_go_to_page));   // s277: Ctrl+J
     m_canvas_view.signal_goto().connect(sigc::mem_fun(*this, &Shell::on_goto_typed));
     m_act_fwd->set_enabled(false);
@@ -359,6 +398,7 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     m_journal.set_on_change([this] {
         update_undo_ui();
         set_dirty(m_journal.mark() != m_saved_mark);
+        note_fit_edit();   // s362: fit as you work -- the step's edited paragraphs, the settle timer
         // s255: text reflow, after a step (not an undo / redo: what was undone stays undone)
         if (m_doc.settings().reflow && !m_journal.can_redo() && !m_reflow_queued) {
             m_reflow_queued = true;

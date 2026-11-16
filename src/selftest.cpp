@@ -100,6 +100,7 @@ int main() {
     part7();
     part8();
     part9();
+    part10();   // s371: placed PDFs
     std::cout << "-----------------------------------------------\n";
     std::cout << passes() << " pass / " << failures() << " fail\n";
     return failures() == 0 ? 0 : 1;

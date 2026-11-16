@@ -1013,11 +1013,11 @@ void part4() {
         bool back = false, fwd = false;
         for (const auto& r : core::shortcut_registry()) {
             for (const auto& a : r.accels) {
-                back = back || (r.action == "win.go-up" && a == "<Alt>Left");
-                fwd = fwd || (r.action == "win.go-forward" && a == "<Alt>Right");
+                back = back || (r.action == "win.nav-left" && a == "<Alt>Left");   // s361: the spread before (elsewhere Back)
+                fwd = fwd || (r.action == "win.nav-right" && a == "<Alt>Right");
             }
         }
-        check("back / forward: Alt+Left and Alt+Right in the registry", back && fwd);
+        check("Alt+Left / Alt+Right in the registry: the spreads (Back / Forward elsewhere)", back && fwd);
     }
 
     {

@@ -838,6 +838,27 @@ std::string Canvas::out_port_hit(double sx, double sy) const {
     return {};
 }
 
+std::vector<Canvas::CompAt> Canvas::comp_at(double sx, double sy) {   // s359
+    std::vector<CompAt> out;
+    if (!m_show_comp) return out;
+    for (const auto& p : m_placed) {
+        if (p.master) continue;
+        for (const auto& fid : m_doc.frames_on(p.id)) {
+            const auto* f = m_doc.as<core::Frame>(fid);
+            if (!f || f->kind != core::FrameKind::Text || f->story.empty() || !core::on_panel(m_doc, p, fid)) continue;
+            auto it = m_comp.find(f->story);
+            if (it == m_comp.end())
+                it = m_comp.emplace(f->story, layout::composition_problems(m_doc, f->story, flows().get(m_doc, f->story), true)).first;
+            for (const auto& c : it->second) {
+                if (c.frame != fid) continue;
+                const Rect r = m_vp.to_screen(Rect{p.r.x + f->x + c.box.x, p.r.y + f->y + c.box.y, c.box.w, c.box.h});
+                if (sx >= r.x - 8 && sx <= r.x + r.w + 60 && sy >= r.y - 1 && sy <= r.y + r.h + 1) out.push_back({f->story, c});
+            }
+        }
+    }
+    return out;
+}
+
 void Canvas::draw_overlays(const Cairo::RefPtr<Cairo::Context>& cr) {
     draw_threads(cr);
     cr->set_line_width(1);
@@ -867,9 +888,10 @@ void Canvas::draw_overlays(const Cairo::RefPtr<Cairo::Context>& cr) {
             }
     }
     if (m_show_comp) {   // s357 (WK1): widows, orphans, runts -- a tinted band on the line, its name beside it
-        if (m_comp_rev != m_doc.revision()) {
+        if (m_comp_rev != m_doc.revision() || m_comp_gen != flows().generation()) {   // s358: and a worker's hand-in
             m_comp.clear();
             m_comp_rev = m_doc.revision();
+            m_comp_gen = flows().generation();
         }
         const double W = m_vp.widget_w(), H = m_vp.widget_h();
         for (const auto& p : m_placed) {
@@ -883,15 +905,17 @@ void Canvas::draw_overlays(const Cairo::RefPtr<Cairo::Context>& cr) {
                 if (fr.x > W || fr.y > H || fr.x + fr.w < 0 || fr.y + fr.h < 0) continue;
                 auto it = m_comp.find(f->story);
                 if (it == m_comp.end())
-                    it = m_comp.emplace(f->story, layout::composition_problems(m_doc, f->story, flows().get(m_doc, f->story))).first;
+                    it = m_comp.emplace(f->story, layout::composition_problems(m_doc, f->story, flows().get(m_doc, f->story), true)).first;
                 for (const auto& c : it->second) {
                     if (c.frame != fid) continue;
                     const Rect r = m_vp.to_screen(Rect{p.r.x + f->x + c.box.x, p.r.y + f->y + c.box.y, c.box.w, c.box.h});
                     double rgb[3] = {0.9, 0.2, 0.55};                                  // widow: rose
                     if (c.kind == layout::CompProblem::Orphan) { rgb[0] = 1.0; rgb[1] = 0.55; rgb[2] = 0.0; }   // orange
                     if (c.kind == layout::CompProblem::Runt)   { rgb[0] = 0.9; rgb[1] = 0.75; rgb[2] = 0.0; }   // amber
+                    const bool fitted = c.kind == layout::CompProblem::Fitted;   // s358: teal, lighter -- a fit to accept
+                    if (fitted) { rgb[0] = 0.0; rgb[1] = 0.6; rgb[2] = 0.62; }
                     cr->save();
-                    cr->set_source_rgba(rgb[0], rgb[1], rgb[2], 0.22);
+                    cr->set_source_rgba(rgb[0], rgb[1], rgb[2], fitted ? 0.12 : 0.22);
                     cr->rectangle(r.x, r.y, r.w, r.h);
                     cr->fill();
                     cr->set_source_rgba(rgb[0], rgb[1], rgb[2], 0.9);   // its edge, at the left
@@ -900,8 +924,20 @@ void Canvas::draw_overlays(const Cairo::RefPtr<Cairo::Context>& cr) {
                     if (r.h >= 7) {   // its name, small, just past the line's end
                         cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL, Cairo::ToyFontFace::Weight::BOLD);
                         cr->set_font_size(9);
-                        cr->move_to(r.x + r.w + 4, r.y + r.h / 2 + 3);
-                        cr->show_text(layout::comp_kind_name(c.kind));
+                        std::string name = layout::comp_kind_name(c.kind);
+                        if (fitted) {   // how much: "Fitted -6" (thousandths of an em)
+                            const long v = std::lround(c.fit);
+                            name += (v < 0 ? " \u2212" : " +") + std::to_string(std::labs(v));
+                        }
+                        const double ty = fitted ? r.y + std::min(r.h, 12.0) / 2 + 3 : r.y + r.h / 2 + 3;   // a fitted block: by its first line
+                        if (fitted) {   // in the margin at the left -- a problem's name goes at the right
+                            Cairo::TextExtents te;
+                            cr->get_text_extents(name, te);
+                            cr->move_to(r.x - 7 - te.x_advance, ty);
+                        } else {
+                            cr->move_to(r.x + r.w + 4, ty);
+                        }
+                        cr->show_text(name);
                     }
                     cr->restore();
                 }
@@ -909,8 +945,9 @@ void Canvas::draw_overlays(const Cairo::RefPtr<Cairo::Context>& cr) {
         }
     }
     if (m_mark_spell || m_mark_links) {   // s309: misspelled words, links -- marked on screen
-        if (m_marks_rev != m_doc.revision() || m_marks_gen != core::spell::generation()) {
+        if (m_marks_rev != m_doc.revision() || m_marks_gen != core::spell::generation() || m_marks_fgen != flows().generation()) {
             m_marks.clear();
+            m_marks_fgen = flows().generation();   // s358: a worker's flows handed in move the words
             m_marks_rev = m_doc.revision();
             m_marks_gen = core::spell::generation();
         }
@@ -2743,7 +2780,7 @@ bool Canvas::on_key(guint kv, Gdk::ModifierType st) {
     case GDK_KEY_Down:  dy = step; break;
     default: return false;
     }
-    if (m_sel.empty() || ctrl || m_drag != Drag::None) return false;
+    if (m_sel.empty() || ctrl || alt || m_drag != Drag::None) return false;   // s361: Alt+arrows -- the spread before / after (the window's)
     std::string key = "nudge:";
     for (const auto& id : m_sel) key += id + ",";
     if (core::doc::move_frames(m_journal, m_doc, m_sel, dx, dy, key)) m_sig_edited.emit();
@@ -4107,6 +4144,11 @@ CanvasView::CanvasView(core::Doc& d, core::DocJournal& j)
     m_zoom.set_valign(Gtk::Align::CENTER);
     m_zoom.set_tooltip_text("Zoom -- Ctrl+scroll, Ctrl+= / Ctrl+-, Ctrl+1 for 100%");
     m_nav_btns = nav_buttons("canvas_view");   // s068
+    // s361 (NV1): here the left button is Up (it went "all the way out" as a
+    // Back arrow); the spreads step with the head's < folio > and Alt+Left / Right.
+    m_nav_btns.back->set_icon_name("go-up-symbolic");
+    m_nav_btns.up = true;
+    m_nav_btns.fwd->set_visible(false);
     m_head.append(*m_nav_btns.box);
     m_head.append(m_title);
     m_head.append(m_count);

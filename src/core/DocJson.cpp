@@ -76,6 +76,7 @@ json local_json(const Local& l) {
     if (l.strike >= 0) o["strike"] = l.strike;
     if (l.ot) o["ot"] = ot_json(*l.ot);   // s264
     if (l.kern) o["kern"] = *l.kern;     // s265
+    if (l.hscale) o["hscale"] = *l.hscale;   // s364
     if (!l.link.empty()) o["link"] = l.link;   // s303
     return o;
 }
@@ -90,6 +91,7 @@ Local local_of_json(const json& l) {
     o.strike = std::clamp(val(l, "strike", -1), -1, 1);
     if (l.contains("ot")) o.ot = ot_of_json(l.at("ot"));   // s264
     if (l.contains("kern") && l.at("kern").is_number()) o.kern = l.at("kern").get<double>();   // s265
+    if (l.contains("hscale") && l.at("hscale").is_number()) o.hscale = std::clamp(l.at("hscale").get<double>(), kMinHScale, kMaxHScale);   // s364
     o.link = val<std::string>(l, "link", "");   // s303
     return o;
 }
@@ -235,6 +237,8 @@ json to(const Record& r) {
             if (!v.author.empty()) j["author"] = v.author;   // s239
             if (v.reflow) j["reflow"] = true;                // s255
             if (v.reflow_trim) j["reflow_trim"] = true;      // s256
+            if (v.fit_limit != 10) j["fit_limit"] = v.fit_limit;   // s358
+            if (v.fit_live) j["fit_live"] = true;                  // s362
             if (v.grid_view > 0) j["grid_view"] = v.grid_view;   // s353
             if (!v.language.empty()) j["language"] = v.language;   // s307
             if (!v.run_head.empty()) j["run_head"] = v.run_head;   // s240
@@ -339,6 +343,8 @@ json to(const Record& r) {
                     jp["runs"] = runs;
                 }
                 if (p.restart > 0) jp["restart"] = p.restart;   // s047
+                if (p.fit != 0) jp["fit"] = p.fit;              // s358
+                if (p.fit_state != FitState::None) jp["fit_state"] = static_cast<int>(p.fit_state);
                 if (p.brk != ParaStart::Anywhere) jp["brk"] = en(p.brk);   // s055
                 if (!p.over.empty()) {   // s093
                     json o = json::object();
@@ -421,6 +427,7 @@ json to(const Record& r) {
                  {"keep_next", v.keep_next}, {"keep_lines", v.keep_lines}, {"start", en(v.start)}};
             if (v.no_break) j["no_break"] = true;   // s075
             if (v.tracking != 0) j["tracking"] = v.tracking;   // s260
+            if (v.hscale != 100) j["hscale"] = v.hscale;       // s364
             if (v.shift != 0) j["shift"] = v.shift;
             if (v.position != 0) j["position"] = v.position;
             if (v.caps != 0) j["caps"] = v.caps;
@@ -431,6 +438,8 @@ json to(const Record& r) {
             if (v.split >= 2) j["split"] = v.split;   // s183
             if (!v.lang.empty()) j["lang"] = v.lang;   // s190
             if (v.top_space) j["top_space"] = true;   // s242
+            if (v.contents > 0) j["contents"] = v.contents;   // s374
+            if (v.drop_gap >= 0) j["drop_gap"] = v.drop_gap;   // s374c
             if (v.split >= 2 && v.split_gutter != 12) j["split_gutter"] = v.split_gutter;
             if (v.split >= 2 && v.split_run) j["split_run"] = true;   // s293
             if (!v.tabs.empty()) {
@@ -550,6 +559,8 @@ std::optional<Record> from(const json& j) {
         v.author = val(j, "author", std::string{});   // s239
         v.reflow = val(j, "reflow", false);           // s255
         v.reflow_trim = val(j, "reflow_trim", false); // s256
+        v.fit_limit = std::clamp(val(j, "fit_limit", 10.0), 1.0, 50.0);   // s358
+        v.fit_live = val(j, "fit_live", false);                            // s362
         v.grid_view = val(j, "grid_view", 0);          // s353
         v.language = val<std::string>(j, "language", "");   // s307
         v.run_head = val(j, "run_head", std::string{});   // s240
@@ -721,6 +732,8 @@ std::optional<Record> from(const json& j) {
                         para.runs.push_back(run);
                     }
                 para.restart = val(p, "restart", 0);   // s047
+                para.fit = val(p, "fit", 0.0);         // s358
+                para.fit_state = static_cast<FitState>(std::clamp(val(p, "fit_state", 0), 0, 3));
                 para.brk = de(p, "brk", ParaStart::Anywhere);   // s055
                 if (p.contains("own") && p.at("own").is_object()) {   // s093
                     const auto& o = p.at("own");
@@ -789,6 +802,7 @@ std::optional<Record> from(const json& j) {
         v.italic = val(j, "italic", false);
         v.no_break = val(j, "no_break", false);   // s075
         v.tracking = val(j, "tracking", 0.0);   // s260
+        v.hscale = std::clamp(val(j, "hscale", 100.0), kMinHScale, kMaxHScale);   // s364
         v.shift = val(j, "shift", 0.0);
         v.position = std::clamp(val(j, "position", 0), 0, 2);
         v.caps = std::clamp(val(j, "caps", 0), 0, 2);
@@ -822,6 +836,9 @@ std::optional<Record> from(const json& j) {
         else v.keep_next = 0;
         v.keep_lines = val(j, "keep_lines", 0);
         v.start = de(j, "start", ParaStart::Anywhere);   // s043
+        v.contents = std::clamp(val(j, "contents", 0), 0, 3);   // s374
+        v.drop_gap = val(j, "drop_gap", -1.0);   // s374c
+        if (v.drop_gap >= 0) v.drop_gap = std::min(v.drop_gap, 72.0);
         if (j.contains("tabs") && j["tabs"].is_array())
             for (const auto& t : j["tabs"])
                 v.tabs.push_back({val(t, "pos", 0.0), de(t, "align", TabAlign::Left), val<std::string>(t, "leader", "")});
@@ -1010,6 +1027,35 @@ bool from_json(Doc& d, const std::string& text, std::string* err) {
         return false;
     }
     return true;
+}
+
+namespace {
+bool ends_with_ext(const std::string& s) {
+    const std::string ext = kProjectExt;
+    if (s.size() <= ext.size()) return false;
+    for (std::size_t i = 0; i < ext.size(); ++i) {
+        char c = s[s.size() - ext.size() + i];
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        if (c != ext[i]) return false;
+    }
+    return true;
+}
+std::string trim_slashes(std::string s) {
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+}  // namespace
+
+std::string project_path(const std::string& typed) {
+    std::string s = trim_slashes(typed);
+    if (s.empty() || s == "/") return s;
+    return ends_with_ext(s) ? s : s + kProjectExt;
+}
+
+std::string project_name(const std::string& dir) {
+    std::string n = fs::path(trim_slashes(dir)).filename().string();
+    if (ends_with_ext(n)) n.resize(n.size() - std::string(kProjectExt).size());
+    return n;
 }
 
 bool save_project(const Doc& d, const std::string& dir, std::string* err, const std::string& from_dir) {

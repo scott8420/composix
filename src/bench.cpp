@@ -19,6 +19,8 @@
 #include "layout/Export.hpp"
 #include "layout/Flow.hpp"
 #include "layout/OdtImport.hpp"
+#include "layout/Composition.hpp"
+#include "layout/Epub.hpp"
 #include "core/Odt.hpp"
 #include "core/Zip.hpp"
 #include "layout/Preflight.hpp"
@@ -228,8 +230,116 @@ int make_odt_book(const std::string& dir) {
     return 0;
 }
 
+// s358: a book's widows / orphans / runts fitted (as Type > Fit Composition Problems does), timed and checked.
+int fit_book(const std::string& dir, double limit) {
+    C::Doc d;
+    std::string err;
+    if (!C::load_project(d, dir, &err)) { std::printf("can't load %s: %s\n", dir.c_str(), err.c_str()); return 2; }
+    C::DocJournal j{d};
+    const auto lines_of = [&](const L::StoryFlow& f) { int n = 0; for (const auto& ft : f.frames) n += static_cast<int>(ft.lines.size()); return n; };
+    const auto f0 = L::flow_story(d, "story.1");
+    std::printf("before: %d lines, overset %d\n", lines_of(f0), static_cast<int>(f0.overset));
+    L::FitPlan plan;
+    const double tp = ms_of([&] { plan = L::plan_fits(d, "story.1", limit); });
+    row("plan the fits", tp, 1, std::to_string(plan.before) + " -> " + std::to_string(plan.after) + ", " + std::to_string(plan.fits.size()) +
+                                    " fits, " + std::to_string(plan.tries) + " tries");
+    L::FlowCache fc;
+    fc.set_reflow_budget(24);
+    (void)fc.get(d, "story.1");
+    L::apply_fits(j, d, "story.1", plan.fits);
+    const auto f1 = L::flow_story(d, "story.1");
+    std::printf("after (whole): %d lines, overset %d, problems %zu\n", lines_of(f1), static_cast<int>(f1.overset),
+                L::composition_problems(d, "story.1", f1).size());
+    const auto& f2 = fc.get(d, "story.1");
+    std::printf("after (cache, budget 24): %d lines, provisional %d\n", lines_of(f2), static_cast<int>(f2.provisional));
+    for (const auto& u : fc.unfinished()) {
+        const auto w = u.whole ? L::flow_story(d, u.story) : L::reflow_story(d, u.story, u.basis_text, u.basis);
+        std::printf("  worker's: %d lines (whole %d)\n", lines_of(w), static_cast<int>(u.whole));
+        fc.complete(d, u.story, d.revision(), w, *d.as<C::Story>(u.story));
+        const auto& f3 = fc.get(d, u.story);
+        std::printf("  handed in: %d lines, provisional %d\n", lines_of(f3), static_cast<int>(f3.provisional));
+    }
+    return 0;
+}
+
+// s367: a project as an EPUB, timed; its chapters said.
+int epub_book(const std::string& dir, const std::string& out) {
+    C::Doc d;
+    std::string err;
+    if (!C::load_project(d, dir, &err)) { std::printf("can't load %s: %s\n", dir.c_str(), err.c_str()); return 2; }
+    L::EpubReport rep;
+    bool ok = false;
+    const double t = ms_of([&] { ok = L::export_epub(d, out, {}, &rep, &err); });
+    row("export the EPUB", t, 1, std::to_string(rep.stories.size()) + " stories, " + std::to_string(rep.chapters.size()) + " chapters, " +
+                                     std::to_string(rep.paragraphs) + " paragraphs");
+    for (const auto& n : rep.notes) std::printf("  note: %s\n", n.c_str());
+    if (!ok) std::printf("failed: %s\n", err.c_str());
+    return ok ? 0 : 1;
+}
+
+// s370: a Folio project imported, kept as a project (and its EPUB beside it).
+int folio_book(const std::string& dir, const std::string& out) {
+    C::Doc d;
+    L::OdtInfo info;
+    C::folio::Info fi;
+    std::string err;
+    bool ok = false;
+    const double t = ms_of([&] { ok = L::import_folio(d, dir, &info, &fi, {}, &err); });
+    if (!ok) { std::printf("not imported: %s\n", err.c_str()); return 2; }
+    row("import the Folio project", t, 1, std::to_string(d.pages().size()) + " pages, " + std::to_string(fi.chapters) + " chapters (" +
+                                           std::to_string(fi.empty_chapters) + " empty), " + std::to_string(fi.scenes) + " scenes, " +
+                                           std::to_string(fi.words) + " words");
+    for (const auto& n : info.notes_said) std::printf("  note: %s\n", n.c_str());
+    if (!C::save_project(d, out, &err)) { std::printf("not saved: %s\n", err.c_str()); return 2; }
+    std::printf("kept: %s\n", out.c_str());
+    return 0;
+}
+
+// s370: pages of a project drawn to PNGs (2x), side by side -- a look without the app.
+int page_pngs(const std::string& dir, int first, int count, const std::string& out) {
+    C::Doc d;
+    std::string err;
+    if (!C::load_project(d, dir, &err)) { std::printf("can't load %s: %s\n", dir.c_str(), err.c_str()); return 2; }
+    const auto pages = d.pages();
+    L::FlowCache flows;
+    const double k = 2;
+    double W = 0, H = 0;
+    for (int i = first - 1; i < std::min<int>(first - 1 + count, static_cast<int>(pages.size())); ++i) {
+        const auto* p = d.as<C::Page>(pages[static_cast<std::size_t>(i)]);
+        W += p->w * k + 8;
+        H = std::max(H, p->h * k);
+    }
+    if (W <= 0) return 1;
+    auto* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, static_cast<int>(W), static_cast<int>(H));
+    cairo_t* cr = cairo_create(surf);
+    cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+    cairo_paint(cr);
+    double x = 0;
+    for (int i = first - 1; i < std::min<int>(first - 1 + count, static_cast<int>(pages.size())); ++i) {
+        const auto* p = d.as<C::Page>(pages[static_cast<std::size_t>(i)]);
+        cairo_save(cr);
+        cairo_translate(cr, x, 0);
+        cairo_scale(cr, k, k);
+        cairo_rectangle(cr, 0, 0, p->w, p->h);
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_fill(cr);
+        L::draw_page(cr, d, pages[static_cast<std::size_t>(i)], flows, {}, nullptr, {});
+        cairo_restore(cr);
+        x += p->w * k + 8;
+    }
+    cairo_destroy(cr);
+    cairo_surface_write_to_png(surf, out.c_str());
+    cairo_surface_destroy(surf);
+    std::printf("drew pages %d - %d of %zu: %s\n", first, first + count - 1, pages.size(), out.c_str());
+    return 0;
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);   // each row as it's timed
+    if (argc == 4 && std::string(argv[1]) == "--fit") return fit_book(argv[2], std::atof(argv[3]));   // s358
+    if (argc == 4 && std::string(argv[1]) == "--epub") return epub_book(argv[2], argv[3]);   // s367
+    if (argc == 4 && std::string(argv[1]) == "--folio") return folio_book(argv[2], argv[3]);   // s370
+    if (argc == 6 && std::string(argv[1]) == "--png") return page_pngs(argv[2], std::atoi(argv[3]), std::atoi(argv[4]), argv[5]);   // s370
     if (argc == 3 && std::string(argv[1]) == "--make-odt-book") return make_odt_book(argv[2]);   // s355
     if (argc == 3 && std::string(argv[1]) == "--project") return bench_project(argv[2]);   // s348
     L::BigBookOpts o;

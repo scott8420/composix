@@ -89,6 +89,29 @@ struct Builder {
         return id;
     }
 
+    // s374b: the style with this drop cap (lines 0: none) -- a paragraph's
+    // own look (LibreOffice's automatic style) or a word's length.
+    std::map<std::string, std::string> drop_style;
+    std::string drop_for(const std::string& base, int lines, int chars, double gap) {
+        const auto* bs = d.as<core::Style>(base);
+        if (!bs || (bs->drop_lines == lines && (lines == 0 || (bs->drop_chars == chars && bs->drop_gap == gap)))) return base;
+        const std::string key = base + "|" + std::to_string(lines) + "|" + std::to_string(chars) + "|" + std::to_string(gap);
+        if (const auto it = drop_style.find(key); it != drop_style.end()) return it->second;
+        core::Style s = *bs;
+        s.name = lines == 0 ? bs->name + " (no drop cap)"
+                            : bs->name + " (drop cap" + (chars > 1 ? ", " + std::to_string(chars) + " letters" : std::string()) + ")";
+        s.pos = pos++;
+        s.drop_lines = lines;
+        s.drop_chars = std::max(1, chars);
+        s.drop_gap = gap;
+        s.based_on.clear();
+        s.own.clear();
+        const auto id = d.fresh_id("style");
+        d.put(id, s);
+        ++info.styles;
+        return drop_style[key] = id;
+    }
+
     std::string swatch_for(const std::string& hex) {
         if (hex.size() != 7 || hex == "#000000") return {};
         if (const auto it = swatch.find(hex); it != swatch.end()) return it->second;
@@ -157,6 +180,20 @@ struct Builder {
         // (the larger; 1 or none is Off, more than 3 is kept at 3).
         if (pr.keep_next == 1) s.keep_next = 1;
         if (const int kl = std::max(pr.orphans, pr.widows); kl >= 2) s.keep_lines = std::min(kl, 3);
+        if (pr.drop_lines >= 2) {   // s374b: its drop cap (a word's: per paragraph, in para_of)
+            s.drop_lines = pr.drop_lines;
+            s.drop_chars = pr.drop_chars > 0 ? pr.drop_chars : 1;
+            if (pr.drop_gap >= 0) s.drop_gap = std::min(pr.drop_gap, 72.0);   // s374c
+        }
+        {   // s374: its outline level (its own, or the style it's built on's) -- the contents'
+            std::string at = named;
+            for (int g = 0; g < 32 && !at.empty(); ++g) {
+                const auto it = b.styles.find(at);
+                if (it == b.styles.end()) break;
+                if (it->second.outline > 0) { s.contents = std::min(it->second.outline, 3); break; }
+                at = it->second.parent;
+            }
+        }
         const auto id = d.fresh_id("style");
         para_style[named] = id;
         d.put(id, s);
@@ -190,6 +227,7 @@ struct Builder {
         std::optional<double> tracking, shift;
         int position = -1, caps = -1, underline = -1, strike = -1;
         std::optional<core::OtFeatures> ot;   // s266
+        std::optional<double> hscale;          // s365 (K3)
     };
     static CharSet char_set(const odt::Props& p, double size) {
         CharSet c;
@@ -234,6 +272,7 @@ struct Builder {
         }
         if (p.kerning == 0) { f.kern = 1; any = true; }
         if (any) c.ot = f;
+        if (p.text_scale > 0) c.hscale = std::clamp(p.text_scale, core::kMinHScale, core::kMaxHScale);   // s365
         return c;
     }
     static void onto(core::Style& s, const CharSet& c) {
@@ -244,6 +283,7 @@ struct Builder {
         if (c.underline >= 0) s.underline = c.underline == 1;
         if (c.strike >= 0) s.strike = c.strike == 1;
         if (c.ot) s.ot = *c.ot;   // s266
+        if (c.hscale) s.hscale = *c.hscale;   // s365
     }
     static void onto(core::Local& l, const CharSet& c) {
         if (c.tracking) l.tracking = c.tracking;
@@ -253,6 +293,7 @@ struct Builder {
         if (c.underline >= 0) l.underline = c.underline;
         if (c.strike >= 0) l.strike = c.strike;
         if (c.ot) l.ot = c.ot;   // s266
+        if (c.hscale && *c.hscale != 100) l.hscale = c.hscale;   // s365
     }
     double cur_size = 12;   // s262: the paragraph's size, for an automatic style's letter spacing
     // What an automatic style changes, as local formatting (over the paragraph style `ps`).
@@ -294,6 +335,7 @@ struct Builder {
                     if (l.underline >= 0) r.local.underline = l.underline;
                     if (l.strike >= 0) r.local.strike = l.strike;
                     if (l.ot) r.local.ot = l.ot;   // s266
+                    if (l.hscale) r.local.hscale = l.hscale;   // s365
                     if (!st->second.parent.empty() && b.styles.count(st->second.parent)) r.style = char_for(st->second.parent);
                 } else {
                     r.style = char_for(s->style);
@@ -341,11 +383,31 @@ struct Builder {
     core::Para para_of(const odt::Para& p) {
         core::Para q;
         q.style = para_for(p.style);
+        if (p.outline > 0)   // s374: a heading (text:h) in a style with no outline level of its own: the level it's set at
+            if (const auto* hs = d.as<core::Style>(q.style); hs && hs->contents == 0) {
+                core::Style h = *hs;
+                h.contents = std::min(p.outline, 3);
+                d.put(q.style, h);
+            }
         if (!p.list.empty() && p.list_level > 0) {   // s243: a list's item
             q.style = list_for(q.style, p.list, p.list_level);
             q.restart = std::max(0, p.start);
         }
         if (p.section_cols >= 2) q.style = split_for(q.style, p.section_cols, p.section_gap);   // s293
+        if (const auto pr = b.resolved(p.style); pr.drop_lines >= 0) {   // s374b: a drop cap set on the paragraph's own look, or a word's
+            int chars = pr.drop_chars;
+            if (chars == -2) {   // its first word's letters
+                chars = 0;
+                for (std::size_t i = 0; i < p.text.size();) {
+                    const unsigned char c = static_cast<unsigned char>(p.text[i]);
+                    if (c == ' ' || c < 0x20) break;
+                    if (c == 0xEE) { i += 3; continue; }
+                    i += c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+                    ++chars;
+                }
+            }
+            if (pr.drop_lines == 0 || chars > 0) q.style = drop_for(q.style, pr.drop_lines, std::max(1, chars), pr.drop_gap >= 0 ? std::min(pr.drop_gap, 72.0) : -1);
+        }
         q.text = p.text;
         if (const auto* qs = d.as<core::Style>(q.style)) cur_size = qs->size > 0 ? qs->size : 12;   // s262
         core::Local base;
@@ -1336,6 +1398,21 @@ bool import_odt(Doc& d, const odt::Book& b, OdtInfo* out, const OdtOptions& opt,
             d.put(mid, m);
         }
     report(1.0, "Done");
+    return true;
+}
+
+bool import_folio(core::Doc& d, const std::string& dir, OdtInfo* info, core::folio::Info* folio, const OdtOptions& opt,
+                  std::string* err) {   // s370
+    const auto book = core::folio::read(dir, folio, err);
+    if (!book) return false;
+    if (!import_odt(d, *book, info, opt, err)) return false;
+    core::Doc::Loading ld(d);
+    for (const auto& id : d.ids_of<core::Style>())
+        if (const auto* s = d.as<core::Style>(id); s && (s->name == "Body Text" || s->name == "First Paragraph")) {
+            core::Style t = *s;
+            t.hyphenate = true;
+            d.put(id, t);
+        }
     return true;
 }
 

@@ -26,6 +26,7 @@
 #include <gtkmm/listbox.h>
 #include <gtkmm/menubutton.h>
 #include "layout/Preflight.hpp"
+#include "layout/Composition.hpp"   // s362: fit as you work
 #include <gtkmm/togglebutton.h>
 #include <gtkmm/button.h>
 #include <gtkmm/drawingarea.h>
@@ -117,6 +118,8 @@ private:
     void on_import_odt();                        // category: handler: s238 -- File > Import ODT...
     void show_import_odt_sheet(const std::string& path);   // s247: how it comes in (pictures, sections), then import_odt_file
     void import_odt_file(const std::string& path, int pictures = 0, bool sections = true);   // pictures: 0 their own folder, 1 beside the file, 2 left out   // category: helper: s238 -- read, set, lay out (worker), adopt, say what came in
+    void on_import_folio();   // category: handler: s370 -- a Folio project (its folder) as a book
+    void import_folio_dir(const std::string& dir);   // category: helper: s370
     void on_find();                              // category: handler: s022 -- Ctrl+F: show the find bar
     void on_story_editor();                      // category: handler: s033 -- Ctrl+Y: the story being edited / picked
     void on_save();                              // category: handler: save (Save As the first time)
@@ -244,6 +247,24 @@ private:
     void build_preflight();                       // category: zone: s024 -- the header's Preflight button + list
     void update_preflight();                      // category: helper: s024 -- the checks again; the count, the list
     void finish_flows();
+    Glib::RefPtr<Gio::Menu> go_menu();   // s361: Previous / Next / First / Last Spread, Go to Page
+    void on_fit_composition(const std::string& story = {}, int only = -1);   // s358 (WK1): widows, orphans, runts fitted on a worker, put in as one step; s359: one story's, one paragraph's
+    struct FitAt { std::string story; int para = -1; };
+    FitAt m_fit_at;   // s359: the band right-clicked
+    // s362 (WK1): fit as you work -- each step's edited paragraphs gathered
+    // (story -> span), and once the typing settles (kFitSettleMs with no new
+    // step) the problems near them fitted on a worker and put in as one step.
+    static constexpr int kFitSettleMs = 1200;
+    void note_fit_edit();   // category: helper: from the journal's change -- the step's edited paragraphs
+    void run_fit_live();    // category: helper: the settle timer -- the worker started (or waited for)
+    struct FitLiveJob;
+    std::map<std::string, layout::ParaSpan> m_fit_pending;
+    std::uint64_t                    m_fit_seen_mark = 0;
+    sigc::connection                 m_fit_timer;
+    std::shared_ptr<FitLiveJob>      m_fit_job;
+    std::thread                      m_fit_thread;
+    Glib::Dispatcher                 m_fit_disp;
+    bool                             m_fit_disp_bound = false;
     void poll_work();
     void edit_note(const std::string& story, int p, int k, int sel_a = -1, int sel_b = -1, bool take_focus = true);   // s113: a Find hit's words selected, the keyboard left where it is
     void go_to_note(const std::string& id);    // category: helper: s115 -- a footnote's page, its words open
@@ -425,6 +446,12 @@ private:
 
     // s013: the Export PDF sheet, and its choices for the session.
     std::unique_ptr<Gtk::Window>     m_export;
+    // s369: File > Export EPUB (Shell_epub.cpp) -- its sheet, the cover picker's assets
+    std::unique_ptr<Gtk::Window>     m_epub;
+    std::vector<std::string>         m_epub_covers;
+    std::string                      m_epub_cover_file;   // s373: a cover picked from disk ("" none)
+    void on_export_epub();   // category: handler
+    void export_epub_to(const std::string& path, const std::string& title, const std::string& author, const std::string& cover, bool fonts = true);   // category: helper: write + report
     std::unique_ptr<Gtk::Window>     m_offset;   // s215: Offset Path
     std::unique_ptr<Gtk::Window>     m_step;     // s284: Step and Repeat
     std::function<void()>            m_export_sync;   // s086: the sheet's live state and summary card
@@ -544,6 +571,18 @@ private:
     Gtk::ToggleButton*               m_find_word = nullptr;
     Gtk::DropDown*                   m_find_in = nullptr;
     Gtk::DropDown*                   m_find_apply = nullptr;
+    // s360 (ST1, Scott: "a simpler find [what] change to [this]"): the bar's Styles mode --
+    // Find style [x] -> Change to [y]; In / Apply under it, the words left empty.
+    bool                             m_find_style_mode = false;
+    Gtk::ToggleButton*               m_find_tab_text = nullptr;
+    Gtk::ToggleButton*               m_find_tab_styles = nullptr;
+    Gtk::Box*                        m_find_style_row = nullptr;
+    Gtk::DropDown*                   m_find_sfrom = nullptr;
+    Gtk::DropDown*                   m_find_sto = nullptr;
+    std::vector<Gtk::Widget*>        m_find_text_only;   // hidden in Styles mode
+    Gtk::Button*                     m_find_change_btn = nullptr;
+    Gtk::Button*                     m_find_all_btn = nullptr;
+    void find_set_style_mode(bool on);
     Gtk::DropDown*                   m_find_format = nullptr;   // s051: Any / Bold / Italic / Bold Italic
     Gtk::CheckButton*                m_find_by_para = nullptr;  // s160: ... the paragraph style counts
     Gtk::DropDown*                   m_find_mode = nullptr;     // s056: Text / Wildcards / Regex

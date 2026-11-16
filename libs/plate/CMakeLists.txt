@@ -25,6 +25,16 @@ if(PLATE_PANGO_FOUND)
     target_link_directories(plate_pango PUBLIC ${PLATE_PANGO_LIBRARY_DIRS})
 endif()
 
+# plate_qpdf -- optional (s371): a foreign PDF page as a form (qpdf reads it).
+pkg_check_modules(PLATE_QPDF libqpdf)
+if(PLATE_QPDF_FOUND)
+    add_library(plate_qpdf STATIC src/qpdf.cpp)
+    target_include_directories(plate_qpdf PUBLIC include ${PLATE_QPDF_INCLUDE_DIRS})
+    target_link_libraries(plate_qpdf PUBLIC plate ${PLATE_QPDF_LIBRARIES})
+    target_link_directories(plate_qpdf PUBLIC ${PLATE_QPDF_LIBRARY_DIRS})
+    target_compile_definitions(plate_qpdf PRIVATE POINTERHOLDER_TRANSITION=4)   # qpdf 11: std::shared_ptr, no warning
+endif()
+
 # The library's own test (headless): plate_test
 if(PLATE_PANGO_FOUND)
     add_executable(plate_test tests/plate_test.cpp)

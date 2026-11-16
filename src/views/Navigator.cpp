@@ -305,6 +305,10 @@ void Navigator::build_card(const core::SegmentInfo& si, const std::vector<const 
             c.rows[it->id] = row;
             c.labels[it->id] = {il, b};
             if (s == core::Segment::Layers) layer_row_drag(*row, it->id);   // s341: dragged into another place
+            if (s == core::Segment::Styles) {   // s360 (ST1): right-click -- Change All to, Delete and Replace with, Find Its Text
+                const std::string sid = it->id;
+                wire_context(*row, [sid] { Pick p; p.items = {sid}; return p; });
+            }
         }
         c.list->signal_selected_rows_changed().connect([this, s] {
             if (auto* cc = card(s)) on_list_changed(*cc);

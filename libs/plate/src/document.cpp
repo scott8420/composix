@@ -119,6 +119,28 @@ void Page::image(ImageId id, const Rect& r) {
              std::to_string(id) + " Do Q\n";
 }
 
+void Page::form(FormId id, const Rect& r) {   // s371
+    if (id < 0 || id >= static_cast<int>(m_doc.m_forms.size())) return;
+    const Rect& b = m_doc.m_forms[static_cast<std::size_t>(id)].bbox;
+    if (b.w <= 0 || b.h <= 0) return;
+    if (std::find(m_forms_used.begin(), m_forms_used.end(), id) == m_forms_used.end()) m_forms_used.push_back(id);
+    // The BBox (y up) onto r (y down, as the page is flipped): its lower-left to r's bottom-left.
+    const double sx = r.w / b.w, sy = r.h / b.h;
+    m_ops += "q " + num(sx) + " 0 0 " + num(-sy) + " " + num(r.x - b.x * sx) + " " + num(r.y + r.h + b.y * sy) + " cm /Fm" +
+             std::to_string(id) + " Do Q\n";
+}
+
+FormId Document::add_form(RawForm f) {   // s371
+    if (f.objects.empty() || !f.objects[0].stream || f.bbox.w <= 0 || f.bbox.h <= 0) return -1;
+    for (const auto& o : f.objects) {
+        if (o.pieces.size() != o.refs.size() + 1) return -1;
+        for (const int r : o.refs)
+            if (r < 0 || r >= static_cast<int>(f.objects.size())) return -1;
+    }
+    m_forms.push_back(std::move(f));
+    return static_cast<int>(m_forms.size()) - 1;
+}
+
 void Page::glyphs(FontId font, double size, double x, double baseline, const std::vector<Glyph>& g) {
     if (g.empty() || font < 0 || font >= static_cast<int>(m_doc.m_fonts.size()) || size <= 0) return;
     auto& f = *m_doc.m_fonts[static_cast<std::size_t>(font)];
@@ -446,6 +468,27 @@ bool Document::save(const std::string& path, std::string* err) {
         image_obj[i] = o.stream(size + " /ColorSpace " + cs + smask, im.pix);
     }
 
+    // s371: forms -- each one's objects numbered in a block, refs written as theirs.
+    std::vector<int> form_obj(m_forms.size(), 0);
+    for (std::size_t i = 0; i < m_forms.size(); ++i) {
+        bool used = false;
+        for (const auto& pg : m_pages)
+            used = used || std::find(pg->m_forms_used.begin(), pg->m_forms_used.end(), static_cast<int>(i)) != pg->m_forms_used.end();
+        if (!used) continue;
+        const auto& f = m_forms[i];
+        std::vector<int> ids;
+        for (std::size_t k = 0; k < f.objects.size(); ++k) ids.push_back(o.reserve());
+        for (std::size_t k = 0; k < f.objects.size(); ++k) {
+            const auto& ob = f.objects[k];
+            std::string body = ob.pieces[0];
+            for (std::size_t r = 0; r < ob.refs.size(); ++r)
+                body += std::to_string(ids[static_cast<std::size_t>(ob.refs[r])]) + " 0 R" + ob.pieces[r + 1];
+            if (ob.stream) body = "<< " + body + " /Length " + std::to_string(ob.data.size()) + " >>\nstream\n" + ob.data + "\nendstream";
+            o.set(ids[k], std::move(body));
+        }
+        form_obj[i] = ids[0];
+    }
+
     // Pages.
     std::string kids, labels;
     std::vector<int> page_obj;   // s054: for bookmarks' destinations
@@ -458,9 +501,10 @@ bool Document::save(const std::string& path, std::string* err) {
             for (int f : pg.m_fonts_used) res += " /F" + std::to_string(f) + " " + std::to_string(font_obj[static_cast<std::size_t>(f)]) + " 0 R";
             res += " >>";
         }
-        if (!pg.m_images_used.empty()) {
+        if (!pg.m_images_used.empty() || !pg.m_forms_used.empty()) {
             res += " /XObject <<";
             for (int im : pg.m_images_used) res += " /Im" + std::to_string(im) + " " + std::to_string(image_obj[static_cast<std::size_t>(im)]) + " 0 R";
+            for (int fm : pg.m_forms_used) res += " /Fm" + std::to_string(fm) + " " + std::to_string(form_obj[static_cast<std::size_t>(fm)]) + " 0 R";   // s371
             res += " >>";
         }
         if (!pg.m_alphas.empty()) {   // s021
@@ -620,6 +664,9 @@ std::vector<std::string> Document::preflight() const {
         if (rgb) p.push_back(std::to_string(rgb) + " RGB image(s) -- X-1a allows CMYK and gray only");
         if (alpha) p.push_back(std::to_string(alpha) + " image(s) with transparency -- X-1a allows none");
         if (m_transparent) p.push_back("opacity below 100% (" + std::to_string(m_transparent) + "x) -- X-1a allows no transparency");
+        bool forms = false;   // s371: what's inside a placed PDF can't be checked
+        for (const auto& pg : m_pages) forms = forms || !pg->m_forms_used.empty();
+        if (forms) p.push_back("a placed PDF page -- X-1a can't check inside it (place it as a picture)");
     }
     return p;
 }

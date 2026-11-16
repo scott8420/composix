@@ -1,6 +1,7 @@
 #include "views/Images.hpp"
 #include "Log.hpp"
 #include "layout/Psd.hpp"
+#include "layout/PdfPlace.hpp"   // s371
 #include "layout/Export.hpp"   // s187: kCmykMime
 
 #include <gdk-pixbuf/gdk-pixbuf.h>
@@ -173,6 +174,19 @@ bool is_svg(const std::string& path) {
 }  // namespace
 
 std::optional<core::ImageFile> probe(const std::string& path) {
+    if (layout::is_pdf_file(path)) {   // s371: a PDF -- its first page, a vector at its own size (points)
+        const auto i = layout::pdf_info(path);
+        if (!i.ok) return std::nullopt;
+        core::ImageFile f;
+        f.path = std::filesystem::absolute(path).lexically_normal().string();
+        f.name = std::filesystem::path(path).filename().string();
+        f.px_w = static_cast<int>(std::lround(i.w));
+        f.px_h = static_cast<int>(std::lround(i.h));
+        f.vector = true;
+        f.color = "RGB";
+        f.stamp = core::file_stamp(f.path);
+        return f;
+    }
     int w = 0, h = 0;
     GdkPixbufFormat* fmt = gdk_pixbuf_get_file_info(path.c_str(), &w, &h);
     if (!fmt || w <= 0 || h <= 0) {   // s185: a PSD -- its header, if its picture can be read
@@ -242,7 +256,14 @@ Entry decode(const std::string& path, std::int64_t stamp) {
     if (stamp == 0) return e;
     try {
         int fw = 0, fh = 0;
-        if (is_psd(path)) {   // s185: read here (shrunk on the way for the screen)
+        if (layout::is_pdf_file(path)) {   // s371: a placed PDF's page, drawn at the preview size
+            const auto i = layout::pdf_info(path);
+            if (i.ok) {
+                e.w = static_cast<int>(std::lround(i.w));
+                e.h = static_cast<int>(std::lround(i.h));
+                if (cairo_surface_t* t = layout::pdf_preview(path, kMaxPx)) e.pix = Cairo::RefPtr<Cairo::ImageSurface>(new Cairo::ImageSurface(t, true));
+            }
+        } else if (is_psd(path)) {   // s185: read here (shrunk on the way for the screen)
             if (file_size(path, fw, fh)) { e.w = fw; e.h = fh; e.pix = psd_surface(path, kMaxPx); }
         } else if (gdk_pixbuf_get_file_info(path.c_str(), &fw, &fh) && fw > 0 && fh > 0) {
             e.w = fw;
@@ -330,7 +351,7 @@ Cairo::RefPtr<Cairo::ImageSurface> peek(const std::string& path, std::int64_t st
     // Small: here and now. Big: on a thread of its own.
     int fw = 0, fh = 0;
     const bool big = stamp != 0 && file_size(path, fw, fh) &&   // s185: a PSD's too
-                     static_cast<long>(fw) * static_cast<long>(fh) > kInlinePx && !is_svg(path);
+                     static_cast<long>(fw) * static_cast<long>(fh) > kInlinePx && !is_svg(path) && !layout::is_pdf_file(path);
     if (!big) return get(path, stamp, w, h);
     {
         std::lock_guard lk(c.mx);
@@ -435,6 +456,7 @@ void paint(const Cairo::RefPtr<Cairo::Context>& cr, const Cairo::RefPtr<Cairo::I
 
 cairo_surface_t* print_surface(const std::string& path, double want_w, double want_h) {
     if (path.empty()) return nullptr;
+    if (layout::is_pdf_file(path)) return layout::pdf_recording(path);   // s371: vectors kept (layout::kPdfMime)
     if (is_psd(path)) {   // s185: full size (s187: a CMYK one's separations with it)
         int w = 0, h = 0;
         std::string why;
@@ -489,7 +511,7 @@ cairo_surface_t* print_surface(const std::string& path, double want_w, double wa
 
 const std::vector<std::string>& patterns() {
     static const std::vector<std::string> p{"*.png", "*.jpg", "*.jpeg", "*.tif", "*.tiff", "*.gif",
-                                            "*.bmp", "*.svg", "*.webp", "*.psd"};   // s185
+                                            "*.bmp", "*.svg", "*.webp", "*.psd", "*.pdf"};   // s185; s371: PDF
     return p;
 }
 

@@ -91,21 +91,46 @@ std::string entry(const std::string& z, const std::string& name, bool* ok) {
 }
 
 std::string make_stored(const std::vector<std::pair<std::string, std::string>>& files) {
+    return make(files, files.size());
+}
+
+namespace {
+std::string deflate_raw(const std::string& in) {   // s367: raw deflate (no zlib header), as a zip keeps it
+    z_stream s{};
+    if (deflateInit2(&s, Z_BEST_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) return {};
+    std::string out(deflateBound(&s, static_cast<uLong>(in.size())), '\0');
+    s.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
+    s.avail_in = static_cast<uInt>(in.size());
+    s.next_out = reinterpret_cast<Bytef*>(out.data());
+    s.avail_out = static_cast<uInt>(out.size());
+    const int r = deflate(&s, Z_FINISH);
+    out.resize(s.total_out);
+    deflateEnd(&s);
+    return r == Z_STREAM_END ? out : std::string{};
+}
+}  // namespace
+
+std::string make(const std::vector<std::pair<std::string, std::string>>& files, std::size_t stored) {
     std::string z, cd;
     const auto p16 = [](std::string& s, unsigned v) { s += static_cast<char>(v & 0xff); s += static_cast<char>((v >> 8) & 0xff); };
     const auto p32 = [&](std::string& s, std::uint32_t v) { p16(s, v & 0xffff); p16(s, v >> 16); };
+    std::size_t k = 0;
     for (const auto& [name, data] : files) {
         const auto crc = static_cast<std::uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(data.data()), static_cast<uInt>(data.size())));
         const auto local = static_cast<std::uint32_t>(z.size());
+        std::string packed;
+        const bool deflated = k++ >= stored && !data.empty() && !(packed = deflate_raw(data)).empty() && packed.size() < data.size();
+        const std::string& body = deflated ? packed : data;
+        const unsigned method = deflated ? 8 : 0;
         z += "PK\x03\x04";
-        p16(z, 20); p16(z, 0); p16(z, 0); p16(z, 0); p16(z, 0);
-        p32(z, crc); p32(z, static_cast<std::uint32_t>(data.size())); p32(z, static_cast<std::uint32_t>(data.size()));
+        p16(z, 20); p16(z, 0); p16(z, method); p16(z, 0); p16(z, 0);
+        p32(z, crc); p32(z, static_cast<std::uint32_t>(body.size())); p32(z, static_cast<std::uint32_t>(data.size()));
         p16(z, static_cast<unsigned>(name.size())); p16(z, 0);
         z += name;
-        z += data;
+        z += body;
         cd += "PK\x01\x02";
-        p16(cd, 20); p16(cd, 20); p16(cd, 0); p16(cd, 0); p16(cd, 0); p16(cd, 0);
-        p32(cd, crc); p32(cd, static_cast<std::uint32_t>(data.size())); p32(cd, static_cast<std::uint32_t>(data.size()));
+        p16(cd, 20); p16(cd, 20); p16(cd, 0); p16(cd, method); p16(cd, 0); p16(cd, 0);
+        p32(cd, crc); p32(cd, static_cast<std::uint32_t>(body.size())); p32(cd, static_cast<std::uint32_t>(data.size()));
         p16(cd, static_cast<unsigned>(name.size())); p16(cd, 0); p16(cd, 0); p16(cd, 0); p16(cd, 0); p32(cd, 0); p32(cd, local);
         cd += name;
     }

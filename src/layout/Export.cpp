@@ -23,6 +23,51 @@ constexpr double kMarkGap = 3;    // crop marks start this far outside the bleed
 constexpr double kMarkLen = 15;   // and run this long
 constexpr double kSlug = kMarkGap + kMarkLen + 3;
 
+}  // namespace
+
+bool picture_size(cairo_surface_t* s, double& w, double& h) {
+    w = h = 0;
+    if (!s || cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) return false;
+    if (cairo_surface_get_type(s) == CAIRO_SURFACE_TYPE_RECORDING) {
+        cairo_rectangle_t e{};
+        if (!cairo_recording_surface_get_extents(s, &e)) return false;
+        w = e.width;
+        h = e.height;
+    } else if (cairo_surface_get_type(s) == CAIRO_SURFACE_TYPE_IMAGE) {
+        w = cairo_image_surface_get_width(s);
+        h = cairo_image_surface_get_height(s);
+    }
+    return w > 0 && h > 0;
+}
+
+cairo_surface_t* as_image(cairo_surface_t* s, double want_w, double want_h, double ppi) {
+    if (!s || cairo_surface_status(s) != CAIRO_STATUS_SUCCESS) return nullptr;
+    if (cairo_surface_get_type(s) == CAIRO_SURFACE_TYPE_IMAGE) return cairo_surface_reference(s);
+    double pw = 0, ph = 0;
+    if (!picture_size(s, pw, ph)) return nullptr;
+    if (want_w <= 0 || want_h <= 0) { want_w = pw; want_h = ph; }
+    const double k = std::min(ppi / 72.0, 8000.0 / std::max(want_w, want_h));
+    const int W = std::max(1, static_cast<int>(std::lround(want_w * k))), H = std::max(1, static_cast<int>(std::lround(want_h * k)));
+    cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, W, H);
+    cairo_t* cr = cairo_create(img);
+    cairo_scale(cr, W / pw, H / ph);
+    cairo_set_source_surface(cr, s, 0, 0);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(img);
+    return img;
+}
+
+std::string pdf_source(cairo_surface_t* s) {
+    if (!s) return {};
+    const unsigned char* d = nullptr;
+    unsigned long n = 0;
+    cairo_surface_get_mime_data(s, kPdfMime, &d, &n);
+    return d && n ? std::string(reinterpret_cast<const char*>(d), n) : std::string{};
+}
+
+namespace {
+
 void draw_image(cairo_t* cr, const core::Doc& d, const core::Frame& f, const ImageSource& images,
                 std::set<std::string>* missing, const PageDraw& how) {
     const auto* a = d.as<core::Asset>(f.asset);
@@ -38,7 +83,8 @@ void draw_image(cairo_t* cr, const core::Doc& d, const core::Frame& f, const Ima
         }
         return;
     }
-    const int pw = cairo_image_surface_get_width(pic), ph = cairo_image_surface_get_height(pic);
+    double pw = 0, ph = 0;   // s371: an image's pixels, or a placed PDF's page (a recording, points)
+    picture_size(pic, pw, ph);
     // The picture's own proportions: the file's pixels (a raster), else the surface.
     const double iw = a->px_w > 0 ? a->px_w : pw, ih = a->px_h > 0 ? a->px_h : ph;
     const core::Rect r = core::picture_rect({f.x, f.y, f.w, f.h}, f, iw, ih);
@@ -64,8 +110,8 @@ void draw_image(cairo_t* cr, const core::Doc& d, const core::Frame& f, const Ima
         cairo_clip(cr);
     }
     cairo_translate(cr, r.x, r.y);
-    cairo_scale(cr, r.w / std::max(1, pw), r.h / std::max(1, ph));
-    cairo_set_source_surface(cr, pic, 0, 0);
+    cairo_scale(cr, r.w / std::max(1.0, pw), r.h / std::max(1.0, ph));
+    cairo_set_source_surface(cr, pic, 0, 0);   // s371: a recording replays as vectors on a PDF
     cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
     cairo_paint(cr);
     cairo_restore(cr);
@@ -430,7 +476,7 @@ std::string table_row_key(const core::Table& t, int r) {
                     k += std::to_string(run.start) + "-" + std::to_string(run.end) + run.style + "(" + std::to_string(L.bold) + std::to_string(L.italic) +
                          std::to_string(L.size) + L.color + std::to_string(L.position) + std::to_string(L.caps) + std::to_string(L.underline) +
                          std::to_string(L.strike) + std::to_string(L.tracking.value_or(-1e9)) + std::to_string(L.shift.value_or(-1e9)) +
-                         std::to_string(L.kern.value_or(-1e9)) + (L.ot ? "ot" : "") + L.link + ");";
+                         std::to_string(L.kern.value_or(-1e9)) + std::to_string(L.hscale.value_or(-1e9)) + (L.ot ? "ot" : "") + L.link + ");";
                 }
                 k += "|" + p.text + "}";
             }

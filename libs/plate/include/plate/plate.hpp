@@ -71,6 +71,27 @@ struct Glyph {
 
 using FontId  = int;
 using ImageId = int;
+using FormId  = int;   // s371 (Composix)
+
+// s371 (Composix): a FOREIGN PDF page brought in whole -- its own content,
+// fonts, images and all -- as a form XObject, drawn like an image. An object
+// graph handed over as text: each object's body is split where it refers to
+// another object of the set (`refs` -- indexes into `objects`, written as
+// "N 0 R" once plate numbers them). objects[0] is the form itself: a stream
+// whose `pieces` are its dictionary's entries (no << >>, no /Length; /Type
+// /XObject /Subtype /Form /BBox ... /Resources ...), its `data` the raw
+// stream bytes (its /Filter kept in the entries). plate/qpdf.hpp makes one
+// from a PDF file.
+struct RawObject {
+    std::vector<std::string> pieces{""};   // pieces.size() == refs.size() + 1
+    std::vector<int>         refs;
+    bool                     stream = false;
+    std::string              data;
+};
+struct RawForm {
+    std::vector<RawObject> objects;
+    Rect bbox;   // in the form's own space (PDF's, y up): x, y the lower-left corner
+};
 
 class Document;
 
@@ -107,6 +128,8 @@ public:
     void stroke();
     // An image stretched into r.
     void image(ImageId id, const Rect& r);
+    // s371: a form (a foreign PDF page) with its BBox stretched into r.
+    void form(FormId id, const Rect& r);
     // Glyphs of one font at one size, the first glyph's pen at (x, baseline).
     void glyphs(FontId font, double size, double x, double baseline, const std::vector<Glyph>& g);
 
@@ -126,6 +149,7 @@ private:
     std::string m_label;
     std::vector<FontId>  m_fonts_used;
     std::vector<ImageId> m_images_used;
+    std::vector<FormId>  m_forms_used;   // s371
     std::vector<int>     m_spots_used;   // s016: indexes into the document's spot list
     // s021: this page's ExtGStates. A struct, not std::pair<double, double>
     // (GCC's psabi note on passing that pair by value).
@@ -186,6 +210,10 @@ public:
     ImageId add_image_cmyk(int w, int h, const std::uint8_t* cmyk, const std::uint8_t* alpha = nullptr);
     // A JPEG's own bytes, embedded untouched (1 = gray, 3 = RGB, 4 = CMYK).
     ImageId add_image_jpeg(const std::string& bytes, int w, int h, int components);
+    // s371: a foreign PDF page (plate/qpdf.hpp makes the RawForm). -1 when the
+    // form is malformed (no objects, a ref out of range, objects[0] not a stream).
+    // PDF/X-1a refuses a document that uses one (its inside can't be checked).
+    FormId add_form(RawForm f);
 
     Page& add_page(double w, double h);
     std::size_t page_count() const { return m_pages.size(); }
@@ -213,6 +241,7 @@ private:
     std::vector<std::unique_ptr<Page>>  m_pages;
     std::vector<std::unique_ptr<Font>>  m_fonts;
     std::vector<std::unique_ptr<Image>> m_images;
+    std::vector<RawForm>                m_forms;   // s371
     std::string m_title, m_creator = "Plate", m_author;
     struct Mark { std::string title; int level; std::size_t page; double y; };
     std::vector<Mark> m_marks;   // s054

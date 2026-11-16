@@ -237,6 +237,8 @@ public:
     bool        can_undo()   const { return m_at > 0; }
     bool        can_redo()   const { return m_at < m_steps.size(); }
     std::string undo_label() const { return can_undo() ? m_steps[m_at - 1].label : std::string{}; }
+    // s362: the step Undo would take back (its records' two pictures), or null.
+    const Step* top() const { return can_undo() ? &m_steps[m_at - 1] : nullptr; }
     std::string redo_label() const { return can_redo() ? m_steps[m_at].label : std::string{}; }
     std::size_t size()       const { return m_steps.size(); }
     // s057: where the document stands -- the same mark means the same state

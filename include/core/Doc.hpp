@@ -164,6 +164,12 @@ struct Settings {
     // reaches (InDesign's "Delete Empty Pages") -- a trailing page holding
     // only the thread's empty margin frame.
     bool        reflow_trim = false;
+    // s358 (WK1): fitting widows, orphans and runts -- a paragraph's
+    // tracking moved at most `fit_limit` thousandths of an em either way.
+    double      fit_limit = 10;
+    // s362 (WK1): fit as you work -- once typing settles, the problems near
+    // the edit fitted on a worker and put in (shown, to accept / reject).
+    bool        fit_live = false;
     // s154: the rulers' origin, and the zero point dragged from it (points,
     // from where the origin puts it; Spine: unused).
     RulerOrigin ruler_origin = RulerOrigin::Spread;
@@ -400,12 +406,13 @@ struct Local {
     int         position = -1, caps = -1, underline = -1, strike = -1;
     std::optional<OtFeatures> ot;         // s264: the words' own features (all of them, over the styles')
     std::optional<double> kern;           // s265: manual kerning after this character (1/1000 em)
+    std::optional<double> hscale;         // s364 (K3): horizontal scale, percent
     // s303: a hyperlink over these words -- a web address / mailto: (out of
     // the document), or "#" and an anchor's id (s304: to that place). "" none.
     std::string link;
     bool empty() const {
         return bold < 0 && italic < 0 && size <= 0 && color.empty() && no_break < 0 && !tracking && !shift && position < 0 &&
-               caps < 0 && underline < 0 && strike < 0 && !ot && !kern && link.empty();
+               caps < 0 && underline < 0 && strike < 0 && !ot && !kern && link.empty() && !hscale;
     }
     bool operator==(const Local&) const = default;
 };
@@ -547,6 +554,11 @@ struct Table {
     bool operator==(const Table&) const = default;
 };
 
+// s358 (WK1): a paragraph's fit -- tracking added to make a widow, orphan
+// or runt go: set by Fit (Fitted, shown for acceptance), Accepted (kept,
+// no longer shown), Rejected (taken out, never tried again).
+enum class FitState { None, Fitted, Accepted, Rejected };
+
 struct Para {
     std::string      style;              // a paragraph style id
     std::string      text;
@@ -565,6 +577,8 @@ struct Para {
     // original, not the copy, so a copy whose original is gone drops out.
     std::string      copy_of;
     std::vector<Table> tables;           // s314: one for each kMarkTable in text, in order
+    double           fit = 0;            // s358: thousandths of an em added to its tracking
+    FitState         fit_state = FitState::None;
     bool operator==(const Para&) const = default;
 };
 inline bool TableCell::operator==(const TableCell& o) const {
@@ -633,6 +647,7 @@ struct Style {
     // s029: a drop cap -- the first `drop_chars` characters set `drop_lines`
     // lines tall (0 = none), the paragraph's first lines beside them.
     int         drop_lines = 0, drop_chars = 1;
+    double      drop_gap = -1;   // s374c: points between the cap and the text (-1 automatic: 0.3 of the size, at least 3)
     // s036: each line's baseline on its page's baseline grid (when the
     // page's master has one), the lines moved down to the next grid line.
     bool        align_grid = false;
@@ -681,6 +696,9 @@ struct Style {
     int         position = 0, caps = 0;
     bool        underline = false, strike = false;
     OtFeatures  ot;                      // s264
+    // s364 (K3): the glyphs drawn this wide (percent; 100 as the font draws
+    // them) -- horizontal scale. Scott: no vertical (size up, then this).
+    double      hscale = 100;
     // s166 (Scott): a paragraph style across ALL the frame's columns -- the
     // text before it balanced over the columns above it, the text after
     // going on in columns below it.
@@ -699,6 +717,9 @@ struct Style {
     // too -- its words in that language; "" = the paragraph's, "none" = No
     // language (they don't hyphenate; typed hyphens still do).
     std::string lang;
+    // s374: its level in the book's contents (1 - 3; 0 not a heading) --
+    // an ODT's outline level, or set here. The EPUB's nav and h1 - h3 by it.
+    int         contents = 0;
     bool operator==(const Style&) const = default;
 };
 
@@ -819,6 +840,21 @@ public:
     // ── the journal's contract ──────────────────────────────────────────────
     std::optional<Record> get(const Id& id) const;
     void put(const Id& id, const std::optional<Record>& v);
+    // s358: the same, the record moved in (a long story put again and again --
+    // the fit's tries -- without two copies a time).
+    void put_moved(const Id& id, Record&& v);
+    // s363: a story changed where it stands (`f` on it), through the same gate
+    // and revision as put -- the fit's tries move one paragraph's fit and back
+    // without copying a long story twice a try. False: no such story.
+    template <class F> bool modify_story(const Id& id, F&& f) {
+        const auto it = m_recs.find(id);
+        auto* s = it == m_recs.end() ? nullptr : std::get_if<Story>(&it->second);
+        if (!s) return false;
+        if (m_loading == 0 && m_door && !m_door()) ++m_strays;
+        f(*s);
+        noted(id, false);
+        return true;
+    }
 
     // ── typed reading ───────────────────────────────────────────────────────
     template <class T> const T* as(const Id& id) const {
@@ -868,6 +904,9 @@ public:
     // Bumped by every put / reset (s007): caches keyed on it (text flow) know
     // when to recompute.
     std::uint64_t revision() const { return m_rev; }
+    // s363: moved by every write but a story put over a story -- pages,
+    // sections, frames and their threads as they were (caches of those key on it).
+    std::uint64_t shape_revision() const { return m_shape_rev; }
     // s348: this document object's own number -- unique in the run, a copy
     // gets a new one. With revision(): a key a cache can trust (a new Doc
     // at a freed one's address can't pass for it).
@@ -877,6 +916,12 @@ public:
     bool changes_since(std::uint64_t rev, std::vector<Id>& ids) const;
 
 private:
+    void noted(const Id& id, bool shape = true);   // s358: the revision, the log, fresh ids, the change signal; s363: `shape`
+    // s363: the revision of the document's SHAPE -- what pages, sections,
+    // frames and ids_of read. A story put over a story doesn't move it (its
+    // words don't change page order or which frames sit where), so typing --
+    // and the fit's thousand tries -- keep those caches.
+    std::uint64_t              m_shape_rev = 0;
     std::map<Id, Record>       m_recs;
     std::uint64_t              m_rev = 0;
     struct Serial {
@@ -941,11 +986,14 @@ struct CharLook {
     int    position = 0, caps = 0;
     bool   underline = false, strike = false;
     OtFeatures ot;   // s264
+    double hscale = 100;   // s364 (K3): percent
     bool operator==(const CharLook&) const = default;
 };
 CharLook char_look(const Style& para, const Style* cs = nullptr, const Local* own = nullptr);
 // The superscript / subscript set: this much of the size, raised (or
 // lowered) this much of it (InDesign's 58.3% / 33.3%).
+// s364 (K3): horizontal scale's range (percent), as InDesign's.
+constexpr double kMinHScale = 1, kMaxHScale = 1000;
 constexpr double kScriptSize = 0.583, kSuperRise = 0.333, kSubDrop = 0.333;
 // s075: a line from `pos` that Pango ends after `took` bytes: pulled back
 // to before a no-break span it would split (to the last space before the
@@ -1133,7 +1181,7 @@ bool set_master_bleed(DocJournal& j, Doc& d, const Doc::Id& master, double bleed
 // masters share; setting it resizes every master at that size and their
 // pages at it, in one step (a master of its own size -- a cover -- keeps it).
 // The document's trim follows. Body frames kept to the margins refit.
-std::pair<double, double> book_page_size(const Doc& d);
+Size2 book_page_size(const Doc& d);
 bool set_book_page_size(DocJournal& j, Doc& d, double w, double h);
 // s354: the book trims the Document's Page size offers.
 const std::vector<SizePreset>& book_trims();
@@ -1856,6 +1904,14 @@ int table_tab_row(DocJournal& j, Doc& d, const Doc::Id& story, int para);
 bool set_language(DocJournal& j, Doc& d, const std::string& lang);
 // s353 (G4): the zoom (percent) below which the baseline grid hides; 0 = any.
 bool set_grid_view(DocJournal& j, Doc& d, int percent);
+// s358 (WK1): how far a fit may move a paragraph's tracking (thousandths of an em, 1 - 50).
+bool set_fit_limit(DocJournal& j, Doc& d, double limit);
+// s362 (WK1): fit as you work, on or off.
+bool set_fit_live(DocJournal& j, Doc& d, bool on);
+// s359 (WK1): fits accepted (kept, no longer shown) or rejected (taken out,
+// never tried again) -- `paras` of `story`, those Fitted; empty: all of them.
+// One step. False: none to change.
+bool settle_fits(DocJournal& j, Doc& d, const Doc::Id& story, const std::vector<int>& paras, bool accept);
 // s307: a misspelled word put right -- [from, to) of paragraph `para`, if it
 // still reads `was`, becomes `with`. One step ("Spelling").
 bool replace_word(DocJournal& j, Doc& d, const Doc::Id& story, int para, int from, int to, const std::string& was,
@@ -2019,6 +2075,12 @@ Doc::Id duplicate_style(DocJournal& j, Doc& d, const Doc::Id& style);
 bool delete_styles(DocJournal& j, Doc& d, const std::vector<Doc::Id>& styles);
 // How many paragraphs (paragraph style) / runs (character style) use it.
 int style_uses(const Doc& d, const Doc::Id& style);
+// s360 (ST1): every use of style `from` -- paragraphs (a table's cells too),
+// runs, a contents list's styles, a list's marker style -- given `to` (the
+// same kind); and, with `remove`, `from` deleted after (its based-on / next
+// taken care of, as delete_styles does). One step. How many uses changed
+// (-1: not done -- no such style, different kinds, the same one).
+int replace_style(DocJournal& j, Doc& d, const Doc::Id& from, const Doc::Id& to, bool remove);
 
 // ── guides (s006) ───────────────────────────────────────────────────────────
 // Pulled out of a ruler onto a page: one step. Dragged: one gesture (the same
@@ -2587,6 +2649,14 @@ bool new_document(Doc& d, const NewDoc& n);
 bool        save_project(const Doc& d, const std::string& dir, std::string* err = nullptr,
                          const std::string& from_dir = {});
 bool        load_project(Doc& d, const std::string& dir, std::string* err = nullptr);
+// s372: a project folder is named <name>.composix (as Folio's are <name>.folio).
+// project_path: the name typed at Save As, the suffix added unless it is there
+// already (any case); trailing slashes dropped. project_name: a folder's name
+// as shown (recents) -- without the suffix. Older folders without it still
+// open and save where they are.
+inline constexpr const char* kProjectExt = ".composix";
+std::string project_path(const std::string& typed);
+std::string project_name(const std::string& dir);
 // s064: what the start screen says about a project folder -- its title,
 // trim, page count, when document.json was last written (Unix seconds),
 // and its first page (for drawing). ok false: no readable document there.

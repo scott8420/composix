@@ -83,6 +83,20 @@ std::vector<std::uint32_t> psd_decode(const std::string& b, int& w, int& h, int 
     const std::uint32_t lm_len = be32(b, at);
     bool alpha = false;
     if (lm_len >= 6 && be32(b, at + 4) >= 2) alpha = static_cast<std::int16_t>(be16(b, at + 8)) < 0;
+    else if (lm_len >= 8) {
+        // s371: a 16-bit file keeps its layers in an "Lr16" block (Photoshop's
+        // way, and Klimt's) after an empty layer info: the count's sign is there.
+        const std::size_t end = std::min<std::size_t>(b.size(), at + 4 + lm_len);
+        std::size_t q = at + 4;
+        q += 4 + be32(b, q);   // the layer info (empty)
+        if (q + 4 <= end) q += 4 + be32(b, q);   // the global layer mask
+        while (q + 12 <= end && (b.compare(q, 4, "8BIM") == 0 || b.compare(q, 4, "8B64") == 0)) {
+            const std::string key = b.substr(q + 4, 4);
+            const std::uint32_t n = be32(b, q + 8);
+            if ((key == "Lr16" || key == "Lr32") && n >= 2) { alpha = static_cast<std::int16_t>(be16(b, q + 12)) < 0; break; }
+            q += 12 + n;
+        }
+    }
     at += 4 + lm_len;
     if (at + 2 > b.size()) return fail("cut short");
     const unsigned comp = be16(b, at);
@@ -144,6 +158,21 @@ std::vector<std::uint32_t> psd_decode(const std::string& b, int& w, int& h, int 
             }
     } else {
         return fail("its compression isn't read");
+    }
+    // s371: Photoshop mattes the merged picture with WHITE where it is
+    // transparent (psd-tools takes it out the same way): c = (m - (1 - a)) / a,
+    // on the stored samples (white is 255 in every mode here; CMYK stores 255 - ink).
+    if (nc > base && info.mode != 0 && info.mode != 2) {
+        const auto& A = planes[static_cast<std::size_t>(base)];
+        for (int c = 0; c < base; ++c) {
+            auto& pl = planes[static_cast<std::size_t>(c)];
+            for (std::size_t i = 0; i < pl.size(); ++i) {
+                const unsigned a = A[i];
+                if (a == 255 || a == 0) continue;
+                const int v = (static_cast<int>(pl[i]) - static_cast<int>(255 - a)) * 255;
+                pl[i] = static_cast<unsigned char>(std::clamp((v + static_cast<int>(a) / 2) / static_cast<int>(a), 0, 255));
+            }
+        }
     }
     // The planes as cairo pixels.
     const std::string pal = info.mode == 2 && cm_len >= 768 ? b.substr(cm_at, 768) : std::string{};

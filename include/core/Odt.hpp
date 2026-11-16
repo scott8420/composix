@@ -41,7 +41,12 @@ struct Props {
     // colon; `kerning` 0: style:letter-kerning="false" (pair kerning off).
     std::string features;
     int         kerning = -1;
+    double      text_scale = -1;        // s365 (K3): style:text-scale (percent; horizontal)
     std::string master;                 // style:master-page-name (a new page with that master)
+    // s374b: style:drop-cap -- lines tall (0: none -- lines="1"), letters
+    // (-2: style:length="word", the paragraph's first word).
+    int         drop_lines = -1, drop_chars = -1;
+    double      drop_gap = -1;          // s374c: style:distance (points)
 };
 
 struct Style {

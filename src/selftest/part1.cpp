@@ -343,6 +343,25 @@ void part1() {
         core::Doc f;
         check("project: loads", core::load_project(f, dir, &err), err);
         check("project: what was saved is what loads", f.records() == d.records());
+        // s372: a project folder is <name>.composix
+        check("project path: the suffix added to the name typed", core::project_path("/a/Book") == "/a/Book.composix");
+        check("project path: not doubled (any case), slashes dropped",
+              core::project_path("/a/Book.composix") == "/a/Book.composix" &&
+              core::project_path("/a/Book.Composix/") == "/a/Book.Composix");
+        check("project path: a name that only ends in 'composix' still gets it",
+              core::project_path("/a/mycomposix") == "/a/mycomposix.composix");
+        check("project name: shown without the suffix; an old folder as it is",
+              core::project_name("/a/Book.composix") == "Book" && core::project_name("/a/Old Book") == "Old Book" &&
+              core::project_name("/a/.composix") == ".composix");
+        {
+            const auto pdir = core::project_path((std::filesystem::temp_directory_path() / "composix_selftest_named").string());
+            std::filesystem::remove_all(pdir);
+            core::Doc g;
+            check("project path: saves and loads under its .composix name",
+                  core::save_project(d, pdir, &err) && core::load_project(g, pdir, &err) && g.records() == d.records() &&
+                  std::filesystem::path(pdir).extension() == ".composix", err);
+            std::filesystem::remove_all(pdir);
+        }
         std::filesystem::remove_all(dir);
 
         core::Doc g;

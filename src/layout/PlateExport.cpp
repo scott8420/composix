@@ -2,6 +2,9 @@
 // but every mark goes through libs/plate: text as glyph runs from the very
 // Pango lines the canvas draws, colour from the swatches, page boxes.
 #include "layout/Export.hpp"
+#ifdef COMPOSIX_HAVE_QPDF
+#include "plate/qpdf.hpp"   // s371: a placed PDF's page as a form
+#endif
 #include "layout/Flow.hpp"
 
 #include "plate/pango.hpp"
@@ -108,6 +111,8 @@ struct Ctx {
     std::map<std::string, plate::ImageId> placed;   // asset -> image (one embedding per file)
     std::set<std::string> missing;
     std::set<std::string> rgb_images;   // placed and left RGB
+    std::map<std::string, plate::FormId> forms;   // s371: asset -> its PDF page (-1: as a picture)
+    std::set<std::string> pdf_as_is;              // s371: placed PDFs whose colours weren't converted
     // s193 (G6): PDF/X-1a -- transparency flattened region by region.
     bool x1a = false;
     std::map<std::string, bool> see_through;   // asset -> its picture has see-through pixels
@@ -118,7 +123,10 @@ struct Ctx {
 bool asset_see_through(Ctx& c, const core::Asset& a, const core::Frame& f, const std::string& aid) {
     if (const auto it = c.see_through.find(aid); it != c.see_through.end()) return it->second;
     bool clear = false;
-    if (cairo_surface_t* pic = c.images ? c.images(a, f.w, f.h) : nullptr) {
+    if (cairo_surface_t* pic0 = c.images ? c.images(a, f.w, f.h) : nullptr) {
+        cairo_surface_t* pic = as_image(pic0, f.w, f.h);   // s371: a placed PDF, drawn
+        cairo_surface_destroy(pic0);
+        if (!pic) pic = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1, 1);
         if (cairo_surface_status(pic) == CAIRO_STATUS_SUCCESS && cairo_image_surface_get_format(pic) == CAIRO_FORMAT_ARGB32) {
             cairo_surface_flush(pic);
             const int w = cairo_image_surface_get_width(pic), h = cairo_image_surface_get_height(pic);
@@ -132,6 +140,33 @@ bool asset_see_through(Ctx& c, const core::Asset& a, const core::Frame& f, const
     }
     c.see_through[aid] = clear;
     return clear;
+}
+
+// s364 (K3): a horizontally scaled character -- its glyphs, from its font,
+// set at the pen and drawn `sx` wide (a cm: the PDF's text stays text).
+plate::pango::Run hscaled_run(const HScaled& h, const char* text, int byte) {
+    plate::pango::Run r;
+    if (hb_font_t* hf = pango_font_get_hb_font(h.font)) r.face = hb_font_get_face(hf);
+    PangoFontDescription* fd = pango_font_describe_with_absolute_size(h.font);
+    r.size = pango_font_description_get_size(fd) / static_cast<double>(PANGO_SCALE);
+    pango_font_description_free(fd);
+    for (int i = 0; i < h.glyphs->num_glyphs; ++i) {
+        const auto& g = h.glyphs->glyphs[i];
+        if (g.glyph == PANGO_GLYPH_EMPTY || (g.glyph & PANGO_GLYPH_UNKNOWN_FLAG)) continue;
+        plate::Glyph pg;
+        pg.gid = g.glyph;
+        pg.advance = g.geometry.width / static_cast<double>(PANGO_SCALE);
+        pg.x_off = g.geometry.x_offset / static_cast<double>(PANGO_SCALE);
+        pg.y_off = g.geometry.y_offset / static_cast<double>(PANGO_SCALE);
+        if (r.glyphs.empty() && text) pg.text.assign(text + byte, static_cast<std::size_t>(g_utf8_next_char(text + byte) - (text + byte)));
+        r.glyphs.push_back(std::move(pg));
+    }
+    return r;
+}
+double hscaled_advance(const HScaled& h) {   // its glyphs' natural width (points)
+    int w = 0;
+    for (int i = 0; i < h.glyphs->num_glyphs; ++i) w += h.glyphs->glyphs[i].geometry.width;
+    return w / static_cast<double>(PANGO_SCALE);
 }
 
 void draw_text(Ctx& c, plate::Page& pg, const core::Frame& f, const std::string& fid, const std::string& on_page) {
@@ -155,8 +190,38 @@ void draw_text(Ctx& c, plate::Page& pg, const core::Frame& f, const std::string&
     const bool on_path = f.on_path && f.kind == core::FrameKind::Text;
     const core::doc::PathTrack tr = on_path ? core::doc::path_track(f) : core::doc::PathTrack{};
     double first_base = -1, shift = 0, line_base = 0;   // s296: line_base -- where the line's runs sit unraised
+    std::vector<HScaledAt> scaled;   // s364: the line's scaled characters (set per line)
+    const char* line_text = nullptr;
     const auto show = [&](const plate::pango::Run& run) {
-        if (!on_path) { plate::pango::show(c.doc, pg, run); return; }
+        if (!on_path) {
+            plate::pango::show(c.doc, pg, run);
+            for (const auto& h : scaled) {   // s364 (K3): its scaled characters, in its ink
+                if (h.byte < run.start || h.byte >= run.end) continue;
+                auto r = hscaled_run(h.s, line_text, h.byte);
+                if (!r.face || r.size <= 0) continue;
+                pg.save();
+                pg.concat(h.s.sx, 0, 0, 1, h.x, h.baseline);
+                plate::pango::show(c.doc, pg, r);
+                pg.restore();
+            }
+            return;
+        }
+        for (const auto& h : scaled) {   // s364: on a path -- each turned to the path at its middle, scaled
+            if (h.byte < run.start || h.byte >= run.end) continue;
+            auto r = hscaled_run(h.s, line_text, h.byte);
+            if (!r.face || r.size <= 0) continue;
+            const double w = hscaled_advance(h.s) * h.s.sx;
+            const double s = tr.text_s(std::max(0.0, f.path_from), h.x - f.x + w / 2);
+            if (s < 0 || s > tr.length()) continue;
+            double px, py, ang;
+            tr.at(s, px, py, ang);
+            pg.save();
+            const auto m = core::doc::path_axes(f, ang, px, py);
+            pg.concat(m.xx, m.yx, m.xy, m.yy, px, py);
+            pg.concat(h.s.sx, 0, 0, 1, -w / 2, shift + (h.baseline - line_base));
+            plate::pango::show(c.doc, pg, r);
+            pg.restore();
+        }
         double pen = run.x;
         for (const auto& g : run.glyphs) {
             const double mid = pen - f.x + g.advance / 2;
@@ -197,6 +262,8 @@ void draw_text(Ctx& c, plate::Page& pg, const core::Frame& f, const std::string&
             }
         };
         line_base = f.y + v.baseline;   // s296
+        scaled = hscaled_glyphs(v.line, f.x + v.x, f.y + v.baseline);   // s364
+        line_text = pango_layout_get_text(v.line->layout);
         for (const auto& run : plate::pango::runs(v.line, f.x + v.x, f.y + v.baseline)) {
             // The run's colour: its character style's, else the paragraph's.
             std::string sw = ps ? ps->color : std::string{};
@@ -226,6 +293,15 @@ void draw_text(Ctx& c, plate::Page& pg, const core::Frame& f, const std::string&
         pg.set_fill(ink_of(c.d, tp.color, tp.tint));
         if (tp.kind == TablePiece::Text) {
             for (const auto& run : plate::pango::runs(tp.line, f.x + tp.x, f.y + tp.baseline)) plate::pango::show(c.doc, pg, run);
+            const char* tt = pango_layout_get_text(tp.line->layout);
+            for (const auto& h : hscaled_glyphs(tp.line, f.x + tp.x, f.y + tp.baseline)) {   // s364: a cell's scaled characters
+                auto r = hscaled_run(h.s, tt, h.byte);
+                if (!r.face || r.size <= 0) continue;
+                pg.save();
+                pg.concat(h.s.sx, 0, 0, 1, h.x, h.baseline);
+                plate::pango::show(c.doc, pg, r);
+                pg.restore();
+            }
         } else {
             pg.rect({f.x + tp.r.x, f.y + tp.r.y, tp.r.w, tp.r.h});
             pg.fill();
@@ -247,9 +323,35 @@ void draw_image(Ctx& c, plate::Page& pg, const core::Frame& f) {
         c.missing.insert(a->name);
         return;
     }
-    pw = cairo_image_surface_get_width(pic);
-    ph = cairo_image_surface_get_height(pic);
-    if (id < 0) {
+    // s371: a placed PDF -- its page itself, as a form (vectors and type kept),
+    // unless X-1a (it can't check inside one) or qpdf can't read it: then a
+    // 300 ppi picture like any other.
+    plate::FormId form = -1;
+    if (const std::string src = pdf_source(pic); !src.empty()) {
+#ifdef COMPOSIX_HAVE_QPDF
+        if (!c.x1a) {
+            if (auto it = c.forms.find(f.asset); it != c.forms.end()) form = it->second;
+            else {
+                std::string why;
+                if (auto rf = plate::pdf_page_form(src, 0, &why)) form = c.doc.add_form(std::move(*rf));
+                c.forms[f.asset] = form;
+                if (form >= 0) c.pdf_as_is.insert(a->name);   // its colours go as they are
+            }
+        }
+#endif
+        if (form < 0) {
+            cairo_surface_t* img = as_image(pic, f.w, f.h);
+            cairo_surface_destroy(pic);
+            pic = img;
+            if (!pic) { c.missing.insert(a->name); return; }
+        }
+    }
+    double dw = 0, dh = 0;
+    picture_size(pic, dw, dh);
+    pw = static_cast<int>(std::lround(dw));
+    ph = static_cast<int>(std::lround(dh));
+    if (form >= 0) {}
+    else if (id < 0) {
         bool rgb = false;
         id = c.placed[f.asset] = add_image(c.doc, pic, &rgb);
         if (rgb) c.rgb_images.insert(a->name);
@@ -276,7 +378,8 @@ void draw_image(Ctx& c, plate::Page& pg, const core::Frame& f) {
         }
         pg.clip_even_odd();
     }
-    pg.image(id, {r.x, r.y, r.w, r.h});
+    if (form >= 0) pg.form(form, {r.x, r.y, r.w, r.h});   // s371
+    else pg.image(id, {r.x, r.y, r.w, r.h});
     pg.restore();
 }
 
@@ -527,6 +630,11 @@ bool export_print_pdf(const core::Doc& d, const std::string& path, const PdfOpti
         for (const auto& n : c.rgb_images) names += (names.empty() ? "" : ", ") + n;
         report->warnings.push_back(std::string(doc.has_output_profile() ? "RGB images (tagged sRGB, not converted): "
                                                                         : "RGB images (no output profile): ") + names);
+    }
+    if (report && !c.pdf_as_is.empty()) {   // s371
+        std::string names;
+        for (const auto& n : c.pdf_as_is) names += (names.empty() ? "" : ", ") + n;
+        report->warnings.push_back("Placed PDFs carried as they are -- vectors and type kept, their own colours: " + names);
     }
     if (report && doc.has_output_profile())
         report->warnings.insert(report->warnings.begin(), "Output profile: " + doc.output_profile_name() +

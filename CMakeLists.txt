@@ -123,6 +123,7 @@ add_library(composix_core STATIC
     src/core/Zip.cpp          # s235: zip entries (ODT, SwatchBooker)
     src/core/Xml.cpp          # s235: an XML tree (ODT import)
     src/core/Odt.cpp          # s235: an OpenDocument text file, read
+    src/core/Folio.cpp      # s370: a Folio manuscript as a book
     src/core/Spell.cpp        # s306: spell check (Hunspell when it's there)
     src/core/TableStyles.cpp  # s342: table and cell styles
     src/core/BodyFrames.cpp   # s351: a master's body frame and the page frames that follow it
@@ -159,6 +160,7 @@ pkg_check_modules(PANGOCAIRO REQUIRED pangocairo)
 add_library(composix_layout STATIC
     src/layout/Flow.cpp
     src/layout/Composition.cpp  # s357: widows, orphans, runts
+    src/layout/Epub.cpp         # s367: the reflowable book
     # s013: PDF export (cairo's PDF surface; images handed in by the app).
     src/layout/Export.cpp
     # s015: print PDF through Plate (page boxes, CMYK colour, subset fonts).
@@ -167,6 +169,7 @@ add_library(composix_layout STATIC
     # s053: the colour report -- RGB proofed through the press profile.
     src/layout/ColorReport.cpp
     src/layout/Psd.cpp          # s185: a PSD's merged picture
+    src/layout/PdfPlace.cpp     # s371: a PDF placed like a picture (poppler)
     # s100: the generated long test book (fitted by flowing it).
     src/layout/BigBook.cpp
     src/layout/OdtImport.cpp    # s236: an ODT made a document (its pages fitted by flowing it)
@@ -175,8 +178,35 @@ add_library(composix_layout STATIC
 )
 target_include_directories(composix_layout PUBLIC include ${PANGOCAIRO_INCLUDE_DIRS})
 target_link_libraries(composix_layout PUBLIC composix_core plate_pango ${PANGOCAIRO_LIBRARIES} Threads::Threads)
+# s373: the EPUB carries the styles' fonts -- fontconfig finds the files,
+# FreeType reads each one's embedding licence (both come with Pango).
+pkg_check_modules(FONTS REQUIRED fontconfig freetype2)
+target_include_directories(composix_layout PUBLIC ${FONTS_INCLUDE_DIRS})
+target_link_libraries(composix_layout PUBLIC ${FONTS_LIBRARIES})
+target_link_directories(composix_layout PUBLIC ${FONTS_LIBRARY_DIRS})
 target_link_directories(composix_layout PUBLIC ${PANGOCAIRO_LIBRARY_DIRS})
 target_compile_options(composix_layout PUBLIC ${PANGOCAIRO_CFLAGS_OTHER})
+# s371: placed PDFs -- poppler-glib draws them (screen, plain PDF as vectors);
+# qpdf carries their pages into the print PDF as forms (plate_qpdf). Both
+# optional: without poppler a PDF can't be placed; without qpdf the print PDF
+# takes it as a 300 ppi picture. Fedora: poppler-glib-devel qpdf-devel.
+pkg_check_modules(POPPLER poppler-glib)
+if(POPPLER_FOUND)
+    target_compile_definitions(composix_layout PUBLIC COMPOSIX_HAVE_POPPLER=1)
+    target_include_directories(composix_layout PRIVATE ${POPPLER_INCLUDE_DIRS})
+    target_link_libraries(composix_layout PUBLIC ${POPPLER_LIBRARIES})
+    target_link_directories(composix_layout PUBLIC ${POPPLER_LIBRARY_DIRS})
+    message(STATUS "poppler-glib ${POPPLER_VERSION}: PDFs can be placed")
+else()
+    message(STATUS "poppler-glib not found: PDFs can't be placed")
+endif()
+if(TARGET plate_qpdf)
+    target_compile_definitions(composix_layout PUBLIC COMPOSIX_HAVE_QPDF=1)
+    target_link_libraries(composix_layout PUBLIC plate_qpdf)
+    message(STATUS "qpdf: a placed PDF prints as itself (vectors kept)")
+else()
+    message(STATUS "qpdf not found: a placed PDF prints as a 300 ppi picture")
+endif()
 
 # ── Headless selftest -- exercises the core with no display ────────────────────
 # s196: its blocks in several files (nine as of s335), so they compile side by side (one file was
@@ -184,7 +214,7 @@ target_compile_options(composix_layout PUBLIC ${PANGOCAIRO_CFLAGS_OTHER})
 add_executable(composix_selftest src/selftest.cpp
     src/selftest/part1.cpp src/selftest/part2.cpp src/selftest/part3.cpp src/selftest/part4.cpp
     src/selftest/part5.cpp src/selftest/part6.cpp src/selftest/part7.cpp src/selftest/part8.cpp
-    src/selftest/part9.cpp)
+    src/selftest/part9.cpp src/selftest/part10.cpp)
 target_link_libraries(composix_selftest PRIVATE composix_core composix_layout Threads::Threads)
 # s202: where the real swatch files (third_party/swatch-samples) are
 target_compile_definitions(composix_selftest PRIVATE COMPOSIX_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -250,6 +280,7 @@ add_executable(composix
     src/Shell_xref.cpp     # s128: cross-references -- insert one at the cursor
     src/Shell_table.cpp    # s318: Insert Table, the table editor
     src/Shell_reflow.cpp   # s106: the far end of a long story on a worker
+    src/Shell_epub.cpp     # s369: File > Export EPUB
     src/Shell_busy.cpp
     src/Shell_helpers.cpp
     # s002: the segmented navigator, tile view, item preview, inspector.
@@ -281,7 +312,7 @@ target_link_directories(composix   PRIVATE ${GTKMM_LIBRARY_DIRS})
 target_compile_options(composix    PRIVATE ${GTKMM_CFLAGS_OTHER})
 # s192: the About window's version, and the session that built it (bump
 # COMPOSIX_BUILD with each session's ship, so the two machines can tell).
-set(COMPOSIX_BUILD "s357")
+set(COMPOSIX_BUILD "s374e")
 # s194: on the About window's file alone -- on the whole target, each bump
 # rebuilt every app file and missed ccache.
 set_source_files_properties(src/AboutWindow.cpp PROPERTIES

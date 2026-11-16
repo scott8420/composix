@@ -82,9 +82,10 @@ std::size_t ThumbStore::pending() const {
 }
 
 const PageKey& ThumbStore::key_of(const core::Doc& d, FlowCache& flows, const std::string& id) {
-    if (d.revision() != m_keys_rev) {
+    if (d.revision() != m_keys_rev || flows.generation() != m_keys_gen) {   // s358: a worker's flows handed in
         m_keys.clear();
         m_keys_rev = d.revision();
+        m_keys_gen = flows.generation();
     }
     auto it = m_keys.find(id);
     if (it == m_keys.end()) it = m_keys.emplace(id, page_key(d, flows, id)).first;
@@ -116,11 +117,12 @@ ThumbStore::Look ThumbStore::look(const core::Doc& d, FlowCache& flows, const Im
                                   int ph, const Render& render, Miss miss) {
     // Asks made for an earlier revision are dropped, not snapshotted with a
     // later one (the picture would not be what its key says).
-    if (d.revision() != m_asks_rev) {
+    if (d.revision() != m_asks_rev || flows.generation() != m_asks_gen) {
         for (const auto& a : m_asks)
             if (auto it = m_entries.find(a.slot); it != m_entries.end()) it->second.asked = false;
         m_asks.clear();
         m_asks_rev = d.revision();
+        m_asks_gen = flows.generation();
     }
     const PageKey& key = key_of(d, flows, id);
     Entry& e = m_entries[slot];
@@ -153,13 +155,13 @@ ThumbStore::Look ThumbStore::look(const core::Doc& d, FlowCache& flows, const Im
 
 bool ThumbStore::flush(const core::Doc& d, const FlowCache& flows, const ImageSource& images) {
     if (m_asks.empty()) return false;
-    if (d.revision() != m_asks_rev) {   // the document moved since: ask again at the next draw
+    if (d.revision() != m_asks_rev || flows.generation() != m_asks_gen) {   // the document moved since: ask again at the next draw
         for (const auto& a : m_asks)
             if (auto it = m_entries.find(a.slot); it != m_entries.end()) it->second.asked = false;
         m_asks.clear();
         return false;
     }
-    if (!m_snap || m_snap_rev != d.revision() || m_snap->gen != m_gen) {
+    if (!m_snap || m_snap_rev != d.revision() || m_snap->gen != m_gen || m_snap_gen != flows.generation()) {
         auto s = std::make_shared<Snap>();
         {
             core::Doc::Loading load(s->doc);
@@ -175,6 +177,7 @@ bool ThumbStore::flush(const core::Doc& d, const FlowCache& flows, const ImageSo
         s->gen = m_gen;
         m_snap = std::move(s);
         m_snap_rev = d.revision();
+        m_snap_gen = flows.generation();
         ++m_snapshots;
     }
     {

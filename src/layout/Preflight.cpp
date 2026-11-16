@@ -1,4 +1,5 @@
 #include "layout/Preflight.hpp"
+#include "layout/Composition.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -60,6 +61,30 @@ std::vector<Issue> preflight_issues(const core::Doc& d, FlowCache& flows, const 
         const auto* f = d.as<core::Frame>(last);
         const std::string pg = f ? page_of(d, *f) : std::string{};
         out.push_back({L::Error, "overset", "Overset text: " + d.as<core::Story>(sid)->name + where(d, pg), pg, last});
+    }
+    // s359 (WK1): widows, orphans, runts -- and fits waiting to be accepted:
+    // a line for each kind, its count, the first one's place (the bands show
+    // them all; a list of hundreds would cost every refresh).
+    {
+        struct K { int n = 0; std::string page, frame; };
+        std::map<int, K> by;
+        for (const auto& sid : d.ids_of<core::Story>())
+            for (const auto& c : composition_problems(d, sid, flows.get(d, sid), true)) {
+                const auto* f = d.as<core::Frame>(c.frame);
+                const std::string pg = f ? page_of(d, *f) : std::string{};
+                if (pg.empty()) continue;   // not on a page
+                auto& k = by[static_cast<int>(c.kind)];
+                if (k.n++ == 0) { k.page = pg; k.frame = c.frame; }
+            }
+        const auto plural = [](int n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); };
+        for (const auto& [kind, k] : by) {
+            const auto ck = static_cast<CompProblem::Kind>(kind);
+            const std::string what = ck == CompProblem::Widow    ? plural(k.n, "widow", "widows")
+                                   : ck == CompProblem::Orphan   ? plural(k.n, "orphan", "orphans")
+                                   : ck == CompProblem::Runt     ? plural(k.n, "runt", "runts")
+                                                                 : plural(k.n, "fitted paragraph to accept", "fitted paragraphs to accept");
+            out.push_back({L::Info, ck == CompProblem::Fitted ? "fit" : "composition", what + " (the first" + where(d, k.page) + ")", k.page, k.frame});
+        }
     }
     // s129: cross-references that point nowhere (their target deleted) or at
     // a place no page shows (overset, a story not placed).

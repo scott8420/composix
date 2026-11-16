@@ -106,6 +106,9 @@ public:
     void set_show_hidden(bool on) { m_show_hidden = on; queue_draw(); }   // s059: hidden characters
     // s309: misspelled words (a red wave) and links (a blue dotted line) marked in the words -- screen only.
     void set_show_comp(bool on) { m_show_comp = on; m_comp.clear(); queue_draw(); }   // s357: widows, orphans, runts as bands
+    // s359: the bands under a point on screen (a problem, a fitted paragraph) -- shown ones only.
+    struct CompAt { std::string story; layout::CompProblem c; };
+    std::vector<CompAt> comp_at(double sx, double sy);
     bool show_comp() const { return m_show_comp; }
     void set_marks(bool spelling, bool links) { m_mark_spell = spelling; m_mark_links = links; m_marks.clear(); queue_draw(); }
     void marks_changed() { m_marks.clear(); queue_draw(); }   // the dictionary / the user's words moved
@@ -383,7 +386,7 @@ private:
     bool              m_mark_spell = true, m_mark_links = true;   // s309
     bool              m_show_comp = true;   // s357
     std::map<std::string, std::vector<layout::CompProblem>> m_comp;   // s357: a story's, this revision
-    std::uint64_t     m_comp_rev = ~0ull;
+    std::uint64_t     m_comp_rev = ~0ull, m_comp_gen = ~0ull, m_marks_fgen = ~0ull;
     std::map<std::string, std::vector<layout::TextMark>> m_marks;   // s309: a frame's, until the document moves
     std::uint64_t     m_marks_rev = 0, m_marks_gen = 0;
     std::shared_ptr<const plate::Proof> m_proof;   // s099

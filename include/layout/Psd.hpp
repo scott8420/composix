@@ -4,8 +4,10 @@
 // Krita, GIMP...) writes at the end of the file: raw, PackBits (RLE) or ZIP
 // (with or without prediction); 8 or 16 bits; RGB, Gray, CMYK, Lab, indexed
 // or bitmap. The layers aren't read -- only the flag saying the first extra
-// channel is the merged picture's transparency. PSB (large documents) and
-// 32-bit files aren't read.
+// channel is the merged picture's transparency (in the layer info, or a
+// 16-bit file's "Lr16" -- s371). Where transparent, Photoshop mattes the
+// merged picture with white; it is taken out (s371). PSB (large documents)
+// and 32-bit files aren't read.
 //
 // In the layout library (no GTK) so the selftest exercises it; the app hands
 // it the file's bytes (views::images). CMYK and Lab come out as RGB for the

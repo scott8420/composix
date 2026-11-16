@@ -6,9 +6,86 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <memory>
 
 namespace composix::layout {
+
+// ── s364 (K3): horizontal scale ─────────────────────────────────────────────
+// Pango has no per-run horizontal scale. A scaled paragraph is laid out
+// once plain; then each scaled character (cluster) becomes a Pango SHAPE as
+// wide as its glyphs scaled -- so breaks, carets, justification and
+// alignment all see the true width -- carrying its glyphs and font. The
+// glyphs are drawn scaled: on screen (and the cairo PDF) by the context's
+// shape renderer; in the print PDF by PlateExport (hscaled_item).
+namespace {
+struct HScaleShape {
+    PangoFont*        font = nullptr;
+    PangoGlyphString* glyphs = nullptr;
+    double            sx = 1;
+};
+gpointer hs_copy(gconstpointer p) {
+    const auto* s = static_cast<const HScaleShape*>(p);
+    return new HScaleShape{PANGO_FONT(g_object_ref(s->font)), pango_glyph_string_copy(s->glyphs), s->sx};
+}
+void hs_free(gpointer p) {
+    auto* s = static_cast<HScaleShape*>(p);
+    g_object_unref(s->font);
+    pango_glyph_string_free(s->glyphs);
+    delete s;
+}
+// The shape renderer (every measuring context's): our scaled glyphs, at the
+// pen, in the colour set. A note's mark (a shape with no data) stays empty --
+// its number is drawn by the frame's drawing.
+void hs_render(cairo_t* cr, PangoAttrShape* attr, gboolean do_path, gpointer) {
+    if (!attr->data || attr->copy_func != hs_copy) return;
+    const auto* s = static_cast<const HScaleShape*>(attr->data);
+    double x = 0, y = 0;
+    if (cairo_has_current_point(cr)) cairo_get_current_point(cr, &x, &y);
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    cairo_scale(cr, s->sx, 1);
+    cairo_move_to(cr, 0, 0);
+    if (do_path) pango_cairo_glyph_string_path(cr, s->font, s->glyphs);
+    else pango_cairo_show_glyph_string(cr, s->font, s->glyphs);
+    cairo_restore(cr);
+}
+}  // namespace
+
+bool hscaled_item(const PangoItem* item, HScaled& out) {
+    if (!item) return false;
+    for (GSList* l = item->analysis.extra_attrs; l; l = l->next) {
+        const auto* a = static_cast<const PangoAttribute*>(l->data);
+        if (a->klass->type != PANGO_ATTR_SHAPE) continue;
+        const auto* sh = reinterpret_cast<const PangoAttrShape*>(a);
+        if (!sh->data || sh->copy_func != hs_copy) continue;
+        const auto* s = static_cast<const HScaleShape*>(sh->data);
+        out = {s->font, s->glyphs, s->sx};
+        return true;
+    }
+    return false;
+}
+
+std::vector<HScaledAt> hscaled_glyphs(PangoLayoutLine* line, double x, double baseline) {
+    std::vector<HScaledAt> out;
+    if (!line) return out;
+    int pen = 0;   // Pango units from x
+    for (GSList* r = line->runs; r; r = r->next) {
+        auto* gi = static_cast<PangoGlyphItem*>(r->data);
+        HScaled s;
+        const bool sc = hscaled_item(gi->item, s);
+        double y = baseline;
+#if PANGO_VERSION_CHECK(1, 50, 0)
+        y -= gi->y_offset / static_cast<double>(PANGO_SCALE);
+#endif
+        for (int i = 0; i < gi->glyphs->num_glyphs; ++i) {
+            const auto& g = gi->glyphs->glyphs[i];
+            if (sc && i == 0) out.push_back({s, x + (pen + g.geometry.x_offset) / static_cast<double>(PANGO_SCALE), y, gi->item->offset});
+            pen += g.geometry.width;
+        }
+    }
+    return out;
+}
 
 namespace {
 
@@ -31,6 +108,7 @@ PangoContext* measure_context() {
         cairo_font_options_set_antialias(fo, CAIRO_ANTIALIAS_GRAY);
         pango_cairo_context_set_font_options(c, fo);
         cairo_font_options_destroy(fo);
+        pango_cairo_context_set_shape_renderer(c, hs_render, nullptr, nullptr);   // s364: scaled glyphs
         return c;
     }()};
     return ctx.c;
@@ -190,6 +268,90 @@ LineBox line_box(PangoLayoutLine* line) {
     return out;
 }
 
+// s364 (K3): the scaled characters' shapes put in `attrs`. Laid out once
+// with the attributes as they are -- no letter spacing (a shape takes its
+// own after), not justified (a space's natural width) -- each scaled
+// cluster's glyphs read; then a shape the glyphs' width times its scale,
+// as tall as its font. Tabs, line ends, a discretionary hyphen and a
+// footnote's mark keep their own (unscaled) handling.
+void hscale_shapes(PangoLayout* l, PangoAttrList* attrs, const std::vector<double>& hs) {
+    const char* text = pango_layout_get_text(l);
+    const int tlen = static_cast<int>(std::strlen(text));
+    PangoAttrList* plain = pango_attr_list_copy(attrs);
+    PangoAttrList* gone = pango_attr_list_filter(plain, [](PangoAttribute* a, gpointer) -> gboolean {
+        return a->klass->type == PANGO_ATTR_LETTER_SPACING || a->klass->type == PANGO_ATTR_SHAPE;
+    }, nullptr);
+    if (gone) pango_attr_list_unref(gone);
+    const bool just = pango_layout_get_justify(l);
+    pango_layout_set_justify(l, FALSE);
+    pango_layout_set_attributes(l, plain);
+    pango_attr_list_unref(plain);
+    struct Metrics { int asc, desc; };
+    std::vector<std::pair<PangoFont*, Metrics>> metrics;   // a few fonts a paragraph
+    const auto metrics_of = [&](PangoFont* f) {
+        for (const auto& [k, m] : metrics) if (k == f) return m;
+        PangoFontMetrics* fm = pango_font_get_metrics(f, nullptr);
+        const Metrics m{pango_font_metrics_get_ascent(fm), pango_font_metrics_get_descent(fm)};
+        pango_font_metrics_unref(fm);
+        metrics.emplace_back(f, m);
+        return m;
+    };
+    for (GSList* li = pango_layout_get_lines_readonly(l); li; li = li->next) {
+        auto* line = static_cast<PangoLayoutLine*>(li->data);
+        for (GSList* r = line->runs; r; r = r->next) {
+            auto* gi = static_cast<PangoGlyphItem*>(r->data);
+            const PangoItem* item = gi->item;
+            const PangoGlyphString* gs = gi->glyphs;
+            for (int i = 0; i < gs->num_glyphs;) {
+                int j = i + 1;   // the cluster: glyphs i .. j-1
+                while (j < gs->num_glyphs && gs->log_clusters[j] == gs->log_clusters[i]) ++j;
+                const int a = item->offset + gs->log_clusters[i];
+                int b = item->offset + item->length;   // its characters: a .. b-1
+                for (int k = 0; k < gs->num_glyphs; ++k)
+                    if (gs->log_clusters[k] > gs->log_clusters[i]) { b = std::min(b, item->offset + gs->log_clusters[k]); }
+                const int at = i;
+                i = j;
+                if (a < 0 || a >= static_cast<int>(hs.size()) || a >= tlen || hs[static_cast<std::size_t>(a)] == 100) continue;
+                const unsigned char c0 = static_cast<unsigned char>(text[a]);
+                if (c0 == '\t' || c0 == '\n' || c0 == '\r') continue;
+                if (c0 == 0xC2 && a + 1 < tlen && static_cast<unsigned char>(text[a + 1]) == 0xAD) continue;   // a discretionary hyphen
+                if (std::strncmp(text + a, core::kMarkNote, 3) == 0) continue;   // a note's mark
+                int adv = 0;
+                bool drawn = false;
+                for (int k = at; k < j; ++k) {
+                    adv += gs->glyphs[k].geometry.width;
+                    drawn = drawn || !(gs->glyphs[k].glyph == PANGO_GLYPH_EMPTY || (gs->glyphs[k].glyph & PANGO_GLYPH_UNKNOWN_FLAG));
+                }
+                if (!drawn) continue;
+                const double sx = hs[static_cast<std::size_t>(a)] / 100.0;
+                auto* g = pango_glyph_string_new();
+                pango_glyph_string_set_size(g, j - at);
+                for (int k = at; k < j; ++k) {
+                    g->glyphs[k - at] = gs->glyphs[k];
+                    g->log_clusters[k - at] = 0;
+                }
+                const Metrics m = metrics_of(item->analysis.font);
+                PangoRectangle box{0, -m.asc, static_cast<int>(std::lround(adv * sx)), m.asc + m.desc};
+                auto* data = new HScaleShape{PANGO_FONT(g_object_ref(item->analysis.font)), g, sx};
+                // the cluster's first character carries it; a ligature's others take no room
+                const int first_end = static_cast<int>(g_utf8_next_char(text + a) - text);
+                PangoAttribute* sh = pango_attr_shape_new_with_data(&box, &box, data, hs_copy, hs_free);
+                sh->start_index = static_cast<guint>(a);
+                sh->end_index = static_cast<guint>(first_end);
+                pango_attr_list_insert(attrs, sh);
+                if (b > first_end) {
+                    PangoRectangle none{0, -m.asc, 0, m.asc + m.desc};
+                    PangoAttribute* z = pango_attr_shape_new(&none, &none);
+                    z->start_index = static_cast<guint>(first_end);
+                    z->end_index = static_cast<guint>(b);
+                    pango_attr_list_insert(attrs, z);
+                }
+            }
+        }
+    }
+    pango_layout_set_justify(l, just ? TRUE : FALSE);
+}
+
 void apply_runs(PangoLayout* l, const core::Doc& d, const core::Para& p, int from) {
     // s109: a footnote's mark holds the room its number takes.
     const bool marks = p.text.find(core::kMarkNote, static_cast<std::size_t>(std::max(0, from))) != std::string::npos;
@@ -202,6 +364,10 @@ void apply_runs(PangoLayout* l, const core::Doc& d, const core::Para& p, int fro
     const double psize = ps.size > 0 ? ps.size : 11;
     if (plook != core::CharLook{} && n > from) add_look(attrs, plook, {}, 0, n - from, psize);
     std::vector<KernAt> kerns;   // s265
+    // s364 (K3): each byte's horizontal scale (percent), the paragraph's under its runs'
+    const int len = std::max(0, n - from);
+    std::vector<double> hs;
+    if (plook.hscale != 100) hs.assign(static_cast<std::size_t>(len), plook.hscale);
     for (const auto& r : p.runs) {
         const int a = std::max(r.start, from), b = std::min(r.end, n);
         if (b <= a) continue;
@@ -234,6 +400,10 @@ void apply_runs(PangoLayout* l, const core::Doc& d, const core::Para& p, int fro
         const double rsize = l.size > 0 ? l.size : cs && cs->size > 0 ? cs->size : psize;
         const auto look = core::char_look(ps, cs, &l);
         if (look != plook || (rsize != psize && look != core::CharLook{})) add_look(attrs, look, plook, a - from, b - from, rsize);
+        if (look.hscale != plook.hscale) {   // s364
+            if (hs.empty()) hs.assign(static_cast<std::size_t>(len), plook.hscale);
+            for (int i = a; i < b; ++i) hs[static_cast<std::size_t>(i - from)] = look.hscale;
+        }
         if (l.kern && *l.kern != 0) {   // s265: the kern on each of its characters (one, as set)
             const int track = static_cast<int>(std::lround(look.tracking / 1000.0 * rsize * PANGO_SCALE));
             const int total = track + static_cast<int>(std::lround(*l.kern / 1000.0 * rsize * PANGO_SCALE));
@@ -246,6 +416,7 @@ void apply_runs(PangoLayout* l, const core::Doc& d, const core::Para& p, int fro
         }
     }
     if (marks) add_mark_shapes(l, attrs, d, p, from);
+    if (std::any_of(hs.begin(), hs.end(), [](double v) { return v != 100; })) hscale_shapes(l, attrs, hs);   // s364
     pango_layout_set_attributes(l, attrs);
     pango_attr_list_unref(attrs);
     kern_fixup(l, kerns);   // s265
@@ -505,8 +676,8 @@ std::vector<std::string> thread_frames(const core::Doc& d, const std::string& st
         std::map<std::string, std::vector<std::string>> by_story;
     };
     thread_local Threads tl;
-    if (tl.serial != d.serial() || tl.rev != d.revision()) {   // (the Doc's own number: not its address -- s348's first try met a new Doc where an old one had been)
-        tl = Threads{d.serial(), d.revision(), {}};
+    if (tl.serial != d.serial() || tl.rev != d.shape_revision()) {   // (the Doc's own number: not its address -- s348's first try met a new Doc where an old one had been)
+        tl = Threads{d.serial(), d.shape_revision(), {}};   // s363: frames and threads -- typing doesn't move them
         std::map<std::string, std::vector<std::string>> mine;
         std::set<std::string> pointed;
         for (const auto& id : d.ids_of<core::Frame>()) {
@@ -1427,7 +1598,7 @@ bool fill_cols(const core::Doc& d, const core::Story& st, const core::Frame& fr,
                 pango_layout_get_extents(cl.get(), nullptr, &ext);
                 const double wc = std::max(1.0, ext.width / static_cast<double>(PANGO_SCALE));
                 const double off = baseline_in_box(style, lead);   // where a body line's baseline sits
-                const double capx = cx + ind.left, gap = std::max(3.0, body * 0.3);
+                const double capx = cx + ind.left, gap = style.drop_gap >= 0 ? style.drop_gap : std::max(3.0, body * 0.3);   // s374c: the style's own
                 ft.lines.push_back({c.p, 0, k, yy, n * lead, col, capx, wc, cs.size, yy + (n - 1) * lead + off});
                 ft.lines.back().band = band;
                 ++in_col;
@@ -1556,10 +1727,16 @@ const BandFlags* band_flags(const core::Doc& d, const core::Story& st) {
     if (tl_bands->span.size() != st.paras.size()) {
         tl_bands->span.assign(st.paras.size(), 0);
         tl_bands->split.assign(st.paras.size(), 0);
+        // s363: span / split are the style's alone (a paragraph's own settings
+        // don't set them) -- read where the style stands, not a Style made per
+        // paragraph (a long book's fit made 1400 a try).
+        const core::Style* last = nullptr;
+        const std::string* last_id = nullptr;
         for (std::size_t p = 0; p < st.paras.size(); ++p) {
-            const auto sty = style_of(d, st.paras[p]);
-            tl_bands->span[p] = sty.span ? 1 : 0;
-            tl_bands->split[p] = static_cast<signed char>(sty.split >= 2 ? std::min(sty.split, 100) : 0);
+            const auto& id = st.paras[p].style;
+            if (!last_id || *last_id != id) { last = d.as<core::Style>(id); last_id = &id; }
+            tl_bands->span[p] = last && last->span ? 1 : 0;
+            tl_bands->split[p] = static_cast<signed char>(last && last->split >= 2 ? std::min(last->split, 100) : 0);
         }
     }
     return tl_bands;
@@ -1873,6 +2050,7 @@ struct Prev {   // s105
     const core::Story*     text;
     const StoryFlow*       flow;
     int                    budget = 0;   // s106: frames to set at most (0: all it takes)
+    int                    changed = -1; // s363: only this paragraph can differ (as many as before)
 };
 // ── s167 (Scott): a narrow frame's footnotes at the PAGE's foot ─────────────
 // A text frame on a page narrower than nine tenths of the margins (a
@@ -1991,6 +2169,15 @@ StoryFlow reflow_story(const core::Doc& d, const std::string& story, const core:
     const auto* st = d.as<core::Story>(story);
     if (!st) return {};
     const Prev prev{&old_text, &old_flow, budget};
+    return flow_impl(d, story, *st, nullptr, nullptr, &prev);
+}
+
+StoryFlow reflow_para(const core::Doc& d, const std::string& story, const core::Story& old_text, const StoryFlow& old_flow,
+                      int para) {   // s363
+    const auto* st = d.as<core::Story>(story);
+    if (!st) return {};
+    Prev prev{&old_text, &old_flow, 0};
+    prev.changed = para;
     return flow_impl(d, story, *st, nullptr, nullptr, &prev);
 }
 
@@ -2226,10 +2413,14 @@ StoryFlow flow_impl(const core::Doc& d, const std::string& story, const core::St
         const auto& np = st->paras;
         if (same_chain && !op.empty()) {
             const std::size_t lim = std::min(op.size(), np.size());
-            std::size_t k0 = 0;
-            while (k0 < lim && op[k0] == np[k0]) ++k0;
-            std::size_t suf = 0;
-            while (suf < lim - k0 && op[op.size() - 1 - suf] == np[np.size() - 1 - suf]) ++suf;
+            std::size_t k0 = 0, suf = 0;
+            if (prev->changed >= 0 && op.size() == np.size() && static_cast<std::size_t>(prev->changed) < np.size()) {   // s363
+                k0 = static_cast<std::size_t>(prev->changed);
+                suf = np.size() - 1 - k0;
+            } else {
+                while (k0 < lim && op[k0] == np[k0]) ++k0;
+                while (suf < lim - k0 && op[op.size() - 1 - suf] == np[np.size() - 1 - suf]) ++suf;
+            }
             k1 = static_cast<int>(np.size() - suf);
             delta = static_cast<int>(np.size()) - static_cast<int>(op.size());
             // s109: footnotes added or taken away renumber every note after --
@@ -2324,10 +2515,20 @@ StoryFlow flow_impl(const core::Doc& d, const std::string& story, const core::St
         // stand in -- their lines of paragraphs that didn't change, moved.
         if (resume && prev->budget > 0 && out.filled >= prev->budget) {
             const int keep_from = k1 - delta;   // in the old numbering: the paragraphs after the change
+            // s358: as many paragraphs as before -- one whose words are as they were
+            // (only its look changed: a fit) keeps its old lines too, standing in
+            const auto& opp = prev->text->paras;
+            const auto gone = [&](int para) {
+                if (para >= keep_from) return false;
+                if (delta != 0 || para < 0 || para >= static_cast<int>(opp.size()) || para >= static_cast<int>(st->paras.size())) return true;
+                const auto& a = opp[static_cast<std::size_t>(para)];
+                const auto& b = st->paras[static_cast<std::size_t>(para)];
+                return a.text != b.text || a.notes.size() != b.notes.size();
+            };
             for (std::size_t i = fi; i < chain.size(); ++i) {
                 FrameText ft = prev->flow->frames[i];
-                std::erase_if(ft.lines, [&](const Line& l) { return l.para < keep_from; });
-                std::erase_if(ft.notes, [&](const NotePlace& nt) { return nt.para < keep_from; });
+                std::erase_if(ft.lines, [&](const Line& l) { return gone(l.para); });
+                std::erase_if(ft.notes, [&](const NotePlace& nt) { return gone(nt.para); });
                 std::erase_if(ft.carry_in, [&](const NoteRun& r) { return r.para < keep_from; });   // s117
                 for (auto& r : ft.carry_in) r.para += delta;
                 for (auto& l : ft.lines) l.para += delta;
@@ -2836,11 +3037,30 @@ void show_line_on_path(cairo_t* cr, PangoLayoutLine* line, double x0, const core
                 cairo_set_source_rgb(cr, c.red / 65535.0, c.green / 65535.0, c.blue / 65535.0);
             }
         }
+        HScaled hsr;   // s364 (K3): a scaled character -- its glyphs, scaled, turned to the path
+        const bool scaled = hscaled_item(run->item, hsr);
         for (int i = 0; i < gs->num_glyphs; ++i) {
             const auto& g = gs->glyphs[i];
             const double w = g.geometry.width / static_cast<double>(PANGO_SCALE);
             const double mid = x0 + (run_x + g.geometry.width / 2.0) / PANGO_SCALE;
             run_x += g.geometry.width;
+            if (scaled && i == 0) {
+                const double s = tr.text_s(from, mid);
+                if (s < 0 || s > tr.length()) continue;
+                double px, py, ang;
+                tr.at(s, px, py, ang);
+                cairo_save(cr);
+                const auto m = core::doc::path_axes(f, ang, px, py);
+                cairo_matrix_t mx;
+                cairo_matrix_init(&mx, m.xx, m.yx, m.xy, m.yy, dx + px, dy + py);
+                cairo_transform(cr, &mx);
+                cairo_translate(cr, -w / 2 + g.geometry.x_offset / static_cast<double>(PANGO_SCALE), shift - run->y_offset / static_cast<double>(PANGO_SCALE));
+                cairo_scale(cr, hsr.sx, 1);
+                cairo_move_to(cr, 0, 0);
+                pango_cairo_show_glyph_string(cr, hsr.font, const_cast<PangoGlyphString*>(hsr.glyphs));
+                cairo_restore(cr);
+                continue;
+            }
             if (g.glyph == PANGO_GLYPH_EMPTY || (g.glyph & PANGO_GLYPH_UNKNOWN_FLAG)) continue;
             const double s = tr.text_s(from, mid);   // s225: corner spacing
             if (s < 0 || s > tr.length()) continue;   // off the path's ends: not set
@@ -4144,6 +4364,7 @@ void FlowCache::put(const core::Doc& d, const std::string& story, StoryFlow f) {
     m_flows[story] = Entry{std::move(f), st ? *st : core::Story{}, nullptr, nullptr, story_env(d, story)};   // s348: its key
     m_prev.erase(story);
     m_stale.erase(story);
+    ++m_gen;   // s358
 }
 
 std::vector<FlowCache::Unfinished> FlowCache::unfinished() const {   // s106
@@ -4167,6 +4388,7 @@ void FlowCache::complete(const core::Doc& d, const std::string& story, std::uint
         m_flows[story] = Entry{std::move(flow), std::move(text), nullptr, nullptr, story_env(d, story)};   // s348: its key
         m_prev.erase(story);
         m_stale.erase(story);   // s356
+        ++m_gen;                // s358: the pictures drawn from the stand-in are stale
         m_resolved.clear();
         m_heads.reset();   // s240
         return;

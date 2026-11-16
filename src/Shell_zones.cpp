@@ -224,8 +224,8 @@ Glib::RefPtr<Gio::Menu> Shell::build_menu() {  // zone: the menubar's model (s27
         docs->append_submenu("Open Recent", m_recents_menu);
         docs->append("Close Project", "win.close-project");   // s145; s146: under Open (Scott)
         section(file, {{"Save", "win.save"}, {"Save As\u2026", "win.save-as"}});
-        section(file, {{"Place Image\u2026", "win.place"}, {"Import ODT\u2026", "win.import-odt"}});
-        section(file, {{"Export PDF\u2026", "win.export-pdf"}, {"Colour Report\u2026", "win.color-report"}});
+        section(file, {{"Place Image\u2026", "win.place"}, {"Import ODT\u2026", "win.import-odt"}, {"Import Folio\u2026", "win.import-folio"}});   // s370
+        section(file, {{"Export PDF\u2026", "win.export-pdf"}, {"Export EPUB\u2026", "win.export-epub"}, {"Colour Report\u2026", "win.color-report"}});   // s369
         section(file, {{"Quit", "win.quit"}});
     }
     bar->append_submenu("_File", file);
@@ -257,6 +257,7 @@ Glib::RefPtr<Gio::Menu> Shell::build_menu() {  // zone: the menubar's model (s27
         section(type, {{"Story Editor", "win.story-editor"}});
         section(type, {{"Footnotes\u2026", "win.notes-panel"}, {"Sources\u2026", "win.sources-panel"}, {"Cross-References\u2026", "win.xrefs-panel"}});
         section(type, {{"New Index\u2026", "win.new-index"}});
+        section(type, {{"Fit Composition Problems", "win.fit-composition"}, {"Fit as You Work", "win.fit-live"}});   // s358; s362 (WK1)
     }
     bar->append_submenu("_Type", type);
 

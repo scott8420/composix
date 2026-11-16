@@ -138,6 +138,11 @@ StoryFlow flow_story(const core::Doc& d, const std::string& story, const FlowTic
 // lines a whole flow would give.
 StoryFlow reflow_story(const core::Doc& d, const std::string& story, const core::Story& old_text,
                        const StoryFlow& old_flow, int budget = 0);
+// s363: the same when only paragraph `para` can differ from `old_text`
+// (as many paragraphs; a fit's try) -- the whole story isn't compared to
+// find it.
+StoryFlow reflow_para(const core::Doc& d, const std::string& story, const core::Story& old_text, const StoryFlow& old_flow,
+                      int para);
 // s106: `budget` > 0 -- set at most that many frames; if the lines haven't
 // resettled by then the flow is provisional (see StoryFlow).
 // s048: auto-size frames -- each (the last of its thread, one column)
@@ -275,6 +280,26 @@ struct HiddenMark {
 const char* break_name(int brk);
 std::vector<HiddenMark> hidden_marks(const core::Doc& d, const std::string& story, const StoryFlow& flow,
                                      const std::string& frame, const core::Story* text = nullptr);
+
+// s364 (K3): a horizontally scaled character is a Pango shape carrying its
+// glyphs: the item's font, its glyphs (natural widths, from the pen), the
+// scale. True when `item` is one (screen drawing does it by the context's
+// shape renderer; the print PDF and text on a path ask here).
+struct HScaled {
+    PangoFont*              font = nullptr;
+    const PangoGlyphString* glyphs = nullptr;
+    double                  sx = 1;
+};
+bool hscaled_item(const PangoItem* item, HScaled& out);
+// Each scaled character of `line` (left at x, baseline at `baseline`,
+// points): where its glyphs start (a raised run: raised) and its byte in the
+// layout's text, in order.
+struct HScaledAt {
+    HScaled s;
+    double  x = 0, baseline = 0;
+    int     byte = 0;
+};
+std::vector<HScaledAt> hscaled_glyphs(PangoLayoutLine* line, double x, double baseline);
 
 struct LineVisit {
     PangoLayoutLine* line = nullptr;
@@ -443,6 +468,10 @@ public:
     void rebase(const core::Doc& d) { m_rev = d.revision(); }
     // s103: what it holds was laid out for this revision of `d`.
     bool fresh_for(const core::Doc& d) const { return m_rev == d.revision(); }
+    // s358: counts flows handed in (put, complete) -- a layout that changed with
+    // no new revision of the document (a worker's whole replacing a stand-in).
+    // What's keyed on the revision (page pictures) keys on this too.
+    std::uint64_t generation() const { return m_gen; }
 
     // s105: how the last get() was had -- for tests and the log.
     enum class How { Kept, Whole, Reflowed };
@@ -496,6 +525,7 @@ private:
     std::shared_ptr<RunningHeads>    m_heads;      // s240: worked out as a story needs them, per revision
     How                              m_how = How::Whole;
     int                              m_budget = 0;
+    std::uint64_t                    m_gen = 0;   // s358
 };
 
 }  // namespace composix::layout

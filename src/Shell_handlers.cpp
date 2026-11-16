@@ -1,4 +1,5 @@
 #include "Shell.hpp"
+#include "layout/Composition.hpp"
 #include "AboutWindow.hpp"
 #include "ShortcutsDialog.hpp"
 #include "Log.hpp"
@@ -57,19 +58,38 @@ void Shell::on_save() {  // handler: save (Save As the first time)
 }
 
 // A project is a FOLDER: the name typed here becomes the folder, holding
-// document.json and assets/ (REQUIREMENTS §8).
+// document.json and assets/ (REQUIREMENTS §8). s372: named <name>.composix.
 void Shell::on_save_as() {  // handler: name a new project folder -> save
     auto dialog = Gtk::FileDialog::create();
     dialog->set_title("Save the project as a folder");
-    dialog->set_initial_name(m_doc.settings().title);
+    dialog->set_initial_name(core::project_path(m_doc.settings().title));
     dialog->save(*this, [this, dialog](const Glib::RefPtr<Gio::AsyncResult>& result) {
         try {
             auto f = dialog->save_finish(result);
             if (!f || f->get_path().empty()) return;
-            const std::string dir = f->get_path();
+            const std::string typed = f->get_path();
+            const std::string dir = core::project_path(typed);
             std::error_code ec;
             if (std::filesystem::exists(dir, ec) && !std::filesystem::is_directory(dir, ec)) {
                 alert("Can't save there", "\u201c" + dir + "\u201d is a file, and a Composix project is a folder.");
+                return;
+            }
+            // The dialog asked about the name as typed; with the suffix added, a
+            // different project may be there -- ask before writing over it.
+            if (dir != typed && dir != m_project_dir &&
+                std::filesystem::exists(std::filesystem::path(dir) / "document.json", ec)) {
+                auto ask = Gtk::AlertDialog::create("Replace \u201c" + core::project_name(dir) + "\u201d?");
+                ask->set_detail("A Composix project named \u201c" +
+                                std::filesystem::path(dir).filename().string() +
+                                "\u201d is already there. Saving replaces its document.");
+                ask->set_buttons({"Cancel", "Replace"});
+                ask->set_cancel_button(0);
+                ask->set_default_button(0);
+                ask->choose(*this, [this, ask, dir](const Glib::RefPtr<Gio::AsyncResult>& r) {
+                    int choice = 0;
+                    try { choice = ask->choose_finish(r); } catch (const Glib::Error&) { return; }
+                    if (choice == 1) save_to(dir);
+                });
                 return;
             }
             save_to(dir);
@@ -933,6 +953,29 @@ void Shell::bind_context_actions() {  // bindings
         if (m_nav_ctx_pages.empty()) return;
         core::doc::set_master(m_journal, m_doc, m_nav_ctx_pages, m == "none" ? std::string{} : m);
     });
+    // s360 (ST1): a style right-clicked in Styles -- its text given another style,
+    // the style deleted (its text to another), its text found.
+    const auto styled = [this](const Glib::VariantBase& p, bool remove) {
+        const std::string to = Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(p).get();
+        if (m_nav_ctx.items.empty()) return;
+        const std::string from = m_nav_ctx.items.front();
+        const int n = core::doc::replace_style(m_journal, m_doc, from, to, remove);
+        if (auto lg = log::get(log::Area::Shell)) lg->info("styles: {} -> {}{}: {} use(s)", from, to, remove ? " (deleted)" : "", n);
+        if (n >= 0) m_canvas_view.canvas().model_changed();
+    };
+    add_action_with_parameter("nav-style-to", Glib::Variant<Glib::ustring>::variant_type(), [styled](const Glib::VariantBase& p) { styled(p, false); });
+    add_action_with_parameter("nav-style-delete-to", Glib::Variant<Glib::ustring>::variant_type(), [styled](const Glib::VariantBase& p) { styled(p, true); });
+    add_action("nav-style-delete", [this] {   // nothing uses it
+        if (!m_nav_ctx.items.empty() && core::doc::delete_styles(m_journal, m_doc, {m_nav_ctx.items.front()})) m_canvas_view.canvas().model_changed();
+    });
+    add_action("nav-style-find", [this] {   // Find, Styles, this one picked
+        if (m_nav_ctx.items.empty()) return;
+        const std::string id = m_nav_ctx.items.front();
+        on_find();
+        m_find_tab_styles->set_active(true);
+        for (std::size_t i = 0; i < m_find_styles.size(); ++i)
+            if (m_find_styles[i] == id) m_find_sfrom->set_selected(static_cast<guint>(i + 1));
+    });
     add_action("nav-master-page", [this] {   // a page on the master, at the end
         if (m_nav_ctx.items.empty()) return;
         on_nav_master_insert(m_nav_ctx.items.front(), m_doc.pages().empty() ? std::string{} : m_doc.pages().back(), false);
@@ -948,6 +991,17 @@ void Shell::bind_context_actions() {  // bindings
     add_action("layout-remove-overrides", [this] { core::doc::remove_all_overrides(m_journal, m_doc, layout_pages()); });
 }
 
+// s361 (NV1): where to go from the canvas -- the spreads, a page by its folio.
+Glib::RefPtr<Gio::Menu> Shell::go_menu() {  // zone
+    auto go = Gio::Menu::create();
+    go->append("Previous Spread", "win.prev-spread");
+    go->append("Next Spread", "win.next-spread");
+    go->append("First Spread", "win.first-spread");
+    go->append("Last Spread", "win.last-spread");
+    go->append("Go to Page\u2026", "win.go-to-page");
+    return go;
+}
+
 void Shell::on_canvas_context(const views::Canvas::ContextHit& hit) {  // handler
     views::Canvas::ContextHit h = hit;
     // s275: a header / footer right-clicked: typing in it at its end -- the text menu (Insert Field first).
@@ -959,6 +1013,30 @@ void Shell::on_canvas_context(const views::Canvas::ContextHit& hit) {  // handle
         }
     m_ctx = h;
     auto menu = Gio::Menu::create();
+    {   // s359 (WK1): a band under the pointer -- its fit to accept / reject, its problem to fit
+        m_fit_at = {};
+        const auto hits = m_canvas_view.canvas().comp_at(h.x, h.y);
+        const auto fitted = std::find_if(hits.begin(), hits.end(), [](const auto& a) { return a.c.kind == layout::CompProblem::Fitted; });
+        const auto prob = std::find_if(hits.begin(), hits.end(), [](const auto& a) { return a.c.kind != layout::CompProblem::Fitted; });
+        if (fitted != hits.end()) {
+            m_fit_at = {fitted->story, fitted->c.para};
+            const long v = std::lround(fitted->c.fit);
+            auto fm = Gio::Menu::create();
+            fm->append("Accept Fit (" + std::string(v < 0 ? "−" : "+") + std::to_string(std::labs(v)) + ")", "win.fit-accept");
+            fm->append("Reject Fit", "win.fit-reject");
+            menu->append_section(fm);
+            auto all = Gio::Menu::create();
+            all->append("Accept All Fits", "win.fit-accept-all");
+            all->append("Reject All Fits", "win.fit-reject-all");
+            menu->append_section(all);
+        } else if (prob != hits.end()) {
+            m_fit_at = {prob->story, prob->c.para};
+            auto pm = Gio::Menu::create();
+            pm->append(std::string("Fit This ") + layout::comp_kind_name(prob->c.kind), "win.fit-this");
+            pm->append("Keep Lines Together", "win.fit-keep");
+            menu->append_section(pm);
+        }
+    }
     if (h.text) {   // s274 (Scott): typing -- the fields by name, the type style, at the caret
         {   // s309: a misspelled word under the pointer -- what it might be, add it, ignore it
             m_spell_at = {};
@@ -1069,8 +1147,10 @@ void Shell::on_canvas_context(const views::Canvas::ContextHit& hit) {  // handle
         auto more = Gio::Menu::create();
         more->append("Add Page After", "win.page-add-after");
         more->append("Fit the Pages", "win.zoom-fit");
+        more->append_submenu("Go To", go_menu());   // s361 (NV1)
         menu->append_section(more);
     } else {
+        menu->append_section(go_menu());   // s361 (NV1): the pasteboard -- where to go
         auto more = Gio::Menu::create();
         more->append("Fit the Pages", "win.zoom-fit");
         menu->append_section(more);
@@ -1144,6 +1224,31 @@ void Shell::on_nav_context(const views::Pick& p, double x, double y) {  // handl
         cards->append("Close All Cards", "win.nav-close-all");
         cards->append("Cards in Their First Order", "win.nav-reset-order");
         menu->append_section(cards);
+    } else if (!p.items.empty() && m_doc.as<core::Style>(p.items.front())) {   // s360 (ST1): a style
+        const auto& id = p.items.front();
+        const auto* st = m_doc.as<core::Style>(id);
+        const int uses = core::doc::style_uses(m_doc, id);
+        auto others = [&](const std::string& action) {
+            auto m = Gio::Menu::create();
+            for (const auto& o : m_doc.ids_of<core::Style>()) {
+                const auto* s = m_doc.as<core::Style>(o);
+                if (o == id || s->kind != st->kind) continue;
+                auto item = Gio::MenuItem::create(s->name, "");
+                item->set_action_and_target(action, Glib::Variant<Glib::ustring>::create(o));
+                m->append_item(item);
+            }
+            return m;
+        };
+        auto top = Gio::Menu::create();
+        if (uses > 0) {
+            top->append("Find Its Text (" + std::to_string(uses) + ")", "win.nav-style-find");
+            top->append_submenu("Change All to", others("win.nav-style-to"));
+        }
+        menu->append_section(top);
+        auto del = Gio::Menu::create();
+        if (uses > 0) del->append_submenu("Delete and Replace with", others("win.nav-style-delete-to"));
+        else del->append("Delete Style", "win.nav-style-delete");
+        menu->append_section(del);
     } else if (!p.items.empty() && m_doc.as<core::Master>(p.items.front())) {   // a master
         for (const auto& id : m_pick.items) if (m_doc.as<core::Page>(id)) m_nav_ctx_pages.push_back(id);
         auto top = Gio::Menu::create();
@@ -1721,6 +1826,10 @@ void Shell::on_inspector_edit(const std::string& key, const std::string& choice)
         } else if (key == "dlang") {   // s309: its words checked in another language
             did = core::doc::set_language(m_journal, m_doc, choice);
             if (did) ensure_spell();
+        } else if (key == "dfit_limit") {   // s358 (WK1)
+            did = core::doc::set_fit_limit(m_journal, m_doc, std::stod(choice));
+        } else if (key == "dfit_live") {   // s362 (WK1)
+            did = core::doc::set_fit_live(m_journal, m_doc, choice == "1");
         } else if (key == "dgrid_view") {   // s353 (G4)
             did = core::doc::set_grid_view(m_journal, m_doc, std::stoi(choice));
             if (did) m_canvas_view.canvas().queue_draw();
@@ -1808,7 +1917,7 @@ void Shell::on_inspector_edit(const std::string& key, const std::string& choice)
         } else if (key.rfind("cell_", 0) == 0) {   // s337: the inspector's Cell group, typing in a cell
             did = cell_edit(key, choice);
         } else if (key == "local" || key == "lsize" || key == "lcolor" || key == "lnobreak" || key == "ltrack" || key == "lshift" ||
-                   key == "lpos" || key == "lcase" || key == "luline" || key == "lstrike" || key == "lkern" || key.rfind("lot_", 0) == 0) {   // s030: formatting on the words (s263: and its character attributes)
+                   key == "lpos" || key == "lcase" || key == "luline" || key == "lstrike" || key == "lkern" || key == "lhscale" || key.rfind("lot_", 0) == 0) {   // s030: formatting on the words (s263: and its character attributes)
             if (key == "local" && (choice == "bold" || choice == "italic")) { activate_action(choice == "bold" ? "win.bold" : "win.italic"); return; }
             auto& cv = m_canvas_view.canvas();
             // s336: typing in a table's cell -- its words, through the cell's verb
@@ -1836,6 +1945,10 @@ void Shell::on_inspector_edit(const std::string& key, const std::string& choice)
                 if (choice != "style") v = std::clamp(std::stod(choice), key == "ltrack" ? -1000.0 : -1000.0, key == "ltrack" ? 10000.0 : 1000.0);
                 did = set_local(a, b, key == "ltrack" ? "Tracking" : "Baseline shift",
                                            [&](core::Local& l) { (key == "ltrack" ? l.tracking : l.shift) = v; });
+            } else if (key == "lhscale") {   // s366 (K3): the words' horizontal scale ("Style's": none of their own)
+                std::optional<double> v;
+                if (choice != "style") v = std::clamp(std::stod(choice), core::kMinHScale, core::kMaxHScale);
+                did = set_local(a, b, "Horizontal Scale", [&](core::Local& l) { l.hscale = v; });
             } else if (key == "lkern") {   // s267: the pair at the caret (as Alt+arrows)
                 if (const auto* st = st_w; st && c0 == c1) {
                     const auto p = core::prev_char(*st, c0);

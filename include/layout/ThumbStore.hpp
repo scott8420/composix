@@ -155,6 +155,7 @@ private:
     std::map<std::string, Entry>           m_entries;   // by slot
     std::map<std::string, PageKey>         m_keys;      // this revision's, by id
     std::uint64_t                          m_keys_rev = ~0ull;
+    std::uint64_t                          m_keys_gen = ~0ull, m_asks_gen = ~0ull, m_snap_gen = ~0ull;   // s358: the flows' generation
     std::uint64_t                          m_tick = 0;
     std::vector<Job>                       m_asks;      // not yet handed over
     std::uint64_t                          m_asks_rev = ~0ull;

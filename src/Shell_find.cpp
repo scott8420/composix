@@ -119,6 +119,25 @@ void Shell::build_find_bar() {  // zone
         return b;
     };
 
+    // s360 (ST1): Text | Styles -- what the bar finds
+    auto r0 = row("find.row0");
+    m_find_tab_text = Gtk::make_managed<Gtk::ToggleButton>("Text");
+    m_find_tab_text->set_name("find.tab.text");
+    m_find_tab_text->set_tooltip_text("Find words (and change them, or their style)");
+    m_find_tab_styles = Gtk::make_managed<Gtk::ToggleButton>("Styles");
+    m_find_tab_styles->set_name("find.tab.styles");
+    m_find_tab_styles->set_tooltip_text("Find a style's text and change it to another style");
+    m_find_tab_styles->set_group(*m_find_tab_text);
+    m_find_tab_text->set_active(true);
+    {
+        auto seg = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 0);
+        seg->add_css_class("linked");
+        seg->append(*m_find_tab_text);
+        seg->append(*m_find_tab_styles);
+        r0->append(*seg);
+    }
+    m_find_tab_styles->signal_toggled().connect([this] { find_set_style_mode(m_find_tab_styles->get_active()); });
+
     auto r1 = row("find.row1");
     m_find_what = Gtk::make_managed<Gtk::Entry>();
     m_find_what->set_name("find.what");
@@ -148,6 +167,8 @@ void Shell::build_find_bar() {  // zone
     m_find_with->set_width_chars(22);
     auto change = button("find.change", "Change", "Change this one, then find the next");
     auto all = button("find.all", "Change All", "Change every match (one undo)");
+    m_find_change_btn = change;
+    m_find_all_btn = all;
     r2->append(*m_find_with);
     r2->append(*change);
     r2->append(*all);
@@ -235,6 +256,38 @@ void Shell::build_find_bar() {  // zone
         r4->append(*mb);
     }
 
+    // s360 (ST1): Styles mode -- Find style [x] -> Change to [y]. The two lists
+    // are In and Apply's (kept in step), the words empty: each paragraph (a
+    // character style: each stretch) in [x] a hit; Change All restyles them.
+    m_find_style_row = row("find.style_row");
+    {
+        auto fl = Gtk::make_managed<Gtk::Label>("Find style");
+        fl->add_css_class("cx-field-label");
+        m_find_sfrom = Gtk::make_managed<Gtk::DropDown>(Gtk::StringList::create({"Pick a style"}));
+        m_find_sfrom->set_name("find.style_from");
+        auto tl = Gtk::make_managed<Gtk::Label>("Change to");
+        tl->add_css_class("cx-field-label");
+        m_find_sto = Gtk::make_managed<Gtk::DropDown>(Gtk::StringList::create({"Pick a style"}));
+        m_find_sto->set_name("find.style_to");
+        m_find_style_row->append(*fl);
+        m_find_style_row->append(*m_find_sfrom);
+        m_find_style_row->append(*tl);
+        m_find_style_row->append(*m_find_sto);
+        m_find_style_row->set_visible(false);
+        m_find_sfrom->property_selected().signal_changed().connect([this] {
+            if (m_find_in->get_selected() != m_find_sfrom->get_selected()) m_find_in->set_selected(m_find_sfrom->get_selected());
+            find_set_style_mode(m_find_style_mode);   // the buttons' state
+        });
+        m_find_sto->property_selected().signal_changed().connect([this] {
+            if (m_find_apply->get_selected() != m_find_sto->get_selected()) m_find_apply->set_selected(m_find_sto->get_selected());
+            find_set_style_mode(m_find_style_mode);
+        });
+    }
+    m_find_text_only = {m_find_what, m_find_case, m_find_word, m_find_with, r3, mdl, m_find_mode};
+    if (auto* sv = r4->get_last_child()) m_find_text_only.push_back(sv);   // Saved
+
+    bar->append(*r0);
+    bar->append(*m_find_style_row);
     bar->append(*r1);
     bar->append(*r2);
     bar->append(*r3);
@@ -300,6 +353,15 @@ void Shell::on_find() {  // handler
         }
     m_find_in->set_model(Gtk::StringList::create(in));
     m_find_apply->set_model(Gtk::StringList::create(apply));
+    {   // s360: Styles mode's lists -- the same styles, in the same places
+        auto from = in, to = apply;
+        from[0] = "Pick a style";
+        to[0] = "Pick a style";
+        m_find_sfrom->set_model(Gtk::StringList::create(from));
+        m_find_sto->set_model(Gtk::StringList::create(to));
+        m_find_sfrom->set_selected(m_find_in->get_selected());
+        m_find_sto->set_selected(m_find_apply->get_selected());
+    }
     // Words selected on the canvas start the search. s056: the story and
     // selection are kept for This story / Selection; a selection across
     // paragraphs is a place to look, not a thing to find.
@@ -320,9 +382,36 @@ void Shell::on_find() {  // handler
                     static_cast<std::size_t>(a.byte), static_cast<std::size_t>(b.byte - a.byte)));
     }
     m_find_rev->set_reveal_child(true);
-    m_find_what->grab_focus();
+    if (m_find_style_mode) m_find_sfrom->grab_focus(); else m_find_what->grab_focus();
     m_hits_rev = ~0ull;
     find_refresh();
+}
+
+// s360 (ST1): Styles mode on / off. On: the words emptied, Text's own settings
+// (case, word, Set, As, Saved) hidden, the two style lists shown; Change /
+// Change All only with both styles picked (an empty Change to with no style
+// would delete the words). Off: back to Text, as it was.
+void Shell::find_set_style_mode(bool on) {  // helper
+    const bool was = m_find_style_mode;
+    m_find_style_mode = on;
+    for (auto* w : m_find_text_only) w->set_visible(!on);
+    m_find_style_row->set_visible(on);
+    if (on && !was) {
+        m_find_what->set_text("");
+        m_find_with->set_text("");
+        m_find_format->set_selected(0);
+        m_find_mode->set_selected(0);
+        m_find_sfrom->set_selected(m_find_in->get_selected());
+        m_find_sto->set_selected(m_find_apply->get_selected());
+        m_find_sfrom->grab_focus();
+    }
+    const bool ready = !on || (m_find_sfrom->get_selected() > 0 && m_find_sto->get_selected() > 0);
+    m_find_change_btn->set_sensitive(ready);
+    m_find_all_btn->set_sensitive(ready);
+    if (on != was) {
+        m_hits_rev = ~0ull;
+        find_refresh();
+    }
 }
 
 void Shell::find_refresh() {  // helper

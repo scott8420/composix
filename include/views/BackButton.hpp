@@ -15,10 +15,12 @@ struct NavButtons {
     Gtk::Box*    box  = nullptr;
     Gtk::Button* back = nullptr;
     Gtk::Button* fwd  = nullptr;
+    bool         up   = false;   // s361: the canvas's -- Up, not Back (the spreads step elsewhere)
 
     // "" = nowhere (the button is greyed by its action anyway).
     void set(const std::string& back_to, const std::string& fwd_to) {
-        if (back) back->set_tooltip_text(back_to.empty() ? "Back  (Alt+Left)" : "Back to " + back_to + "  (Alt+Left)");
+        if (back && up) back->set_tooltip_text(back_to.empty() ? "Up  (Alt+Up)" : "Up to " + back_to + "  (Alt+Up)");
+        else if (back) back->set_tooltip_text(back_to.empty() ? "Back  (Alt+Left)" : "Back to " + back_to + "  (Alt+Left)");
         if (fwd)  fwd->set_tooltip_text(fwd_to.empty() ? "Forward  (Alt+Right)" : "Forward to " + fwd_to + "  (Alt+Right)");
     }
 };

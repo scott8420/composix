@@ -229,8 +229,12 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         {"View", "win.toggle-snap",      {"<Ctrl>semicolon"}, "", "Snap to guides & edges on / off"},
         {"View", "win.toggle-guide-lock", {"<Ctrl><Alt>semicolon"}, "", "Lock / unlock the guides (locked: not moved or pulled off)"},   // s153
         {"View", "", {}, "Drag out of a ruler", "Pull a guide onto a page -- it snaps to edges, margins, columns, guides (off the page removes it)"},
-        {"View", "win.go-up",            {"<Alt>Left", "<Alt>Up"}, "", "Back -- up a level, from an open page, master, story ... to its section's tiles (mouse: back button)"},
-        {"View", "win.go-forward",       {"<Alt>Right"}, "", "Forward -- back into what you just came up from (mouse: forward button)"},
+        {"View", "win.go-up",            {"<Alt>Up"}, "", "Up -- a level, from an open page, master, story ... to its section's tiles (mouse: back button)"},
+        {"View", "win.go-forward",       {}, "", "Forward -- back into what you just came up from (mouse: forward button)"},
+        {"View", "win.nav-left",         {"<Alt>Left"}, "", "Pages open: the previous spread; elsewhere: Back"},   // s361
+        {"View", "win.nav-right",        {"<Alt>Right"}, "", "Pages open: the next spread; elsewhere: Forward"},
+        {"View", "win.first-spread",     {}, "", "The first spread"},
+        {"View", "win.last-spread",      {}, "", "The last spread"},
         {"View", "win.go-to-page",       {"<Ctrl>j"}, "", "Go to page -- type a folio (8, iv), +N for the Nth page, or a master's prefix (A)"},   // s277
         {"View", "win.prev-spread",      {}, "Page Up", "The previous spread"},
         {"View", "win.next-spread",      {}, "Page Down", "The next spread"},

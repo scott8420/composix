@@ -28,12 +28,34 @@ std::optional<Record> Doc::get(const Id& id) const {
     return it->second;
 }
 
+namespace {
+// s363: a story written over a story leaves the shape as it was.
+bool story_over_story(const std::map<Doc::Id, Record>& recs, const Doc::Id& id, const Record* v) {
+    if (!v || !std::holds_alternative<Story>(*v)) return false;
+    const auto it = recs.find(id);
+    return it != recs.end() && std::holds_alternative<Story>(it->second);
+}
+}  // namespace
+
+void Doc::put_moved(const Id& id, Record&& v) {   // s358
+    if (m_loading == 0 && m_door && !m_door()) ++m_strays;
+    const bool shape = !story_over_story(m_recs, id, &v);
+    m_recs[id] = std::move(v);
+    noted(id, shape);
+}
+
 void Doc::put(const Id& id, const std::optional<Record>& v) {
     // The gate: a write with the door shut, outside a load, is a stray.
     if (m_loading == 0 && m_door && !m_door()) ++m_strays;
+    const bool shape = !story_over_story(m_recs, id, v ? &*v : nullptr);
     if (v) m_recs[id] = *v;
     else   m_recs.erase(id);
+    noted(id, shape);
+}
+
+void Doc::noted(const Id& id, bool shape) {   // s358: what every write does after it
     ++m_rev;
+    if (shape) m_shape_rev = m_rev;   // s363
     m_log.emplace_back(m_rev, id);   // s105
     if (m_log.size() > 4096) {
         m_log_floor = m_log.front().first;
@@ -67,6 +89,7 @@ void Doc::reset() {
     m_active_layer.clear();   // s305
     m_next.clear();
     ++m_rev;
+    m_shape_rev = m_rev;   // s363
     m_log.clear();
     m_log_floor = m_rev;
     if (m_changed) m_changed();
@@ -96,7 +119,7 @@ template <class T> double pos_of(const T& r) {
 template <class T> std::vector<Doc::Id> Doc::ids_of() const {
     // s105: kept until the revision moves.
     static const std::size_t k = Record(std::in_place_type<T>).index();
-    if (m_ids_rev[k] == m_rev) return m_ids[k];
+    if (m_ids_rev[k] == m_shape_rev) return m_ids[k];   // s363: the shape's
     std::vector<Id> out;
     for (const auto& [id, r] : m_recs)
         if (std::holds_alternative<T>(r)) out.push_back(id);
@@ -112,7 +135,7 @@ template <class T> std::vector<Doc::Id> Doc::ids_of() const {
     // s101: no pos (frames, guides): id order as it stands -- the stable sort
     // on an all-equal key changed nothing and cost two lookups a comparison.
     m_ids[k] = out;
-    m_ids_rev[k] = m_rev;
+    m_ids_rev[k] = m_shape_rev;
     return out;
 }
 
@@ -152,18 +175,18 @@ template double Doc::pos_after<Asset>(const Id&) const;
 template double Doc::pos_after<GenList>(const Id&) const;
 
 int Doc::page_index(const Id& page) const {
-    if (m_page_at_rev != m_rev) {   // s101: (pos, id) order, as pages() gives it
+    if (m_page_at_rev != m_shape_rev) {   // s101: (pos, id) order, as pages() gives it
         m_page_at.clear();
         int n = 0;
         for (const auto& id : pages()) m_page_at[id] = n++;
-        m_page_at_rev = m_rev;
+        m_page_at_rev = m_shape_rev;
     }
     const auto it = m_page_at.find(page);
     return it == m_page_at.end() ? -1 : it->second;
 }
 
 Doc::Id Doc::section_of(const Id& page) const {
-    if (m_section_at_rev != m_rev) {   // s105: every page's, in one pass
+    if (m_section_at_rev != m_shape_rev) {   // s105: every page's, in one pass
         m_section_at.clear();
         const auto ps = pages();
         std::vector<int> starts(ps.size(), -1);   // page index -> the section starting there (index in secs)
@@ -177,7 +200,7 @@ Doc::Id Doc::section_of(const Id& page) const {
             if (starts[i] >= 0) cur = secs[static_cast<std::size_t>(starts[i])];
             m_section_at[ps[i]] = cur;
         }
-        m_section_at_rev = m_rev;
+        m_section_at_rev = m_shape_rev;
     }
     const auto it = m_section_at.find(page);
     return it == m_section_at.end() ? Id{} : it->second;
@@ -209,7 +232,7 @@ std::vector<Doc::Id> Doc::pages_of(const Id& section) const {
 }
 
 std::vector<Doc::Id> Doc::frames_on(const Id& owner) const {
-    if (m_frames_on_rev != m_rev) {   // s105: every owner's, in one pass
+    if (m_frames_on_rev != m_shape_rev) {   // s105: every owner's, in one pass
         m_frames_on.clear();
         for (const auto& [id, r] : m_recs)   // s101: straight from the store (ids_of's order)
             if (const auto* f = std::get_if<Frame>(&r)) m_frames_on[f->owner].push_back(id);
@@ -225,7 +248,7 @@ std::vector<Doc::Id> Doc::frames_on(const Id& owner) const {
                 const int ra = rank_of(fa), rb = rank_of(fb);
                 return ra != rb ? ra < rb : fa.z < fb.z;
             });
-        m_frames_on_rev = m_rev;
+        m_frames_on_rev = m_shape_rev;
     }
     const auto it = m_frames_on.find(owner);
     return it == m_frames_on.end() ? std::vector<Id>{} : it->second;
@@ -348,7 +371,7 @@ void ot_edit(OtFeatures& f, const std::string& key, const std::string& choice) {
 }
 
 CharLook char_look(const Style& para, const Style* cs, const Local* own) {   // s260
-    CharLook k{para.tracking, para.shift, para.position, para.caps, para.underline, para.strike, para.ot};
+    CharLook k{para.tracking, para.shift, para.position, para.caps, para.underline, para.strike, para.ot, para.hscale};
     if (cs && cs->kind == StyleKind::Character) {
         if (cs->tracking != 0) k.tracking = cs->tracking;
         if (cs->shift != 0) k.shift = cs->shift;
@@ -357,6 +380,7 @@ CharLook char_look(const Style& para, const Style* cs, const Local* own) {   // 
         k.underline = k.underline || cs->underline;
         k.strike = k.strike || cs->strike;
         k.ot = ot_over(k.ot, cs->ot);   // s264
+        if (cs->hscale != 100) k.hscale = cs->hscale;   // s364
     }
     if (own) {
         if (own->tracking) k.tracking = *own->tracking;
@@ -366,6 +390,7 @@ CharLook char_look(const Style& para, const Style* cs, const Local* own) {   // 
         if (own->underline >= 0) k.underline = own->underline == 1;
         if (own->strike >= 0) k.strike = own->strike == 1;
         if (own->ot) k.ot = *own->ot;   // s264
+        if (own->hscale) k.hscale = std::clamp(*own->hscale, kMinHScale, kMaxHScale);   // s364
     }
     return k;
 }
@@ -3469,6 +3494,43 @@ bool set_grid_view(DocJournal& j, Doc& d, int percent) {   // s353
     });
 }
 
+bool set_fit_limit(DocJournal& j, Doc& d, double limit) {   // s358
+    limit = std::clamp(limit, 1.0, 50.0);
+    if (limit == d.settings().fit_limit) return false;
+    return j.run("Fit limit", {"doc"}, [&] {
+        Settings s = d.settings();
+        s.fit_limit = limit;
+        d.put("doc", s);
+    });
+}
+
+bool set_fit_live(DocJournal& j, Doc& d, bool on) {   // s362
+    if (on == d.settings().fit_live) return false;
+    return j.run(on ? "Fit as You Work On" : "Fit as You Work Off", {"doc"}, [&] {
+        Settings s = d.settings();
+        s.fit_live = on;
+        d.put("doc", s);
+    });
+}
+
+bool settle_fits(DocJournal& j, Doc& d, const Doc::Id& story, const std::vector<int>& paras, bool accept) {   // s359
+    const auto* st = d.as<Story>(story);
+    if (!st) return false;
+    Story s = *st;
+    int n = 0;
+    for (std::size_t i = 0; i < s.paras.size(); ++i) {
+        auto& p = s.paras[i];
+        if (p.fit_state != FitState::Fitted) continue;
+        if (!paras.empty() && std::find(paras.begin(), paras.end(), static_cast<int>(i)) == paras.end()) continue;
+        p.fit_state = accept ? FitState::Accepted : FitState::Rejected;
+        if (!accept) p.fit = 0;
+        ++n;
+    }
+    if (n == 0) return false;
+    const std::string label = std::string(accept ? "Accept " : "Reject ") + (n == 1 ? "Fit" : "Fits");
+    return j.run(label, {story}, [&] { d.put(story, s); });
+}
+
 bool replace_word(DocJournal& j, Doc& d, const Doc::Id& story, int para, int from, int to, const std::string& was,
                   const std::string& with) {   // s307
     const auto* st = d.as<Story>(story);
@@ -3606,7 +3668,7 @@ bool set_master_size(DocJournal& j, Doc& d, const Doc::Id& master, double w, dou
     });
 }
 
-std::pair<double, double> book_page_size(const Doc& d) {   // s354
+Size2 book_page_size(const Doc& d) {   // s354; s359b: Size2 (a pair by value -- the psABI note)
     std::map<std::pair<long, long>, std::size_t> by;   // hundredths of a point
     const auto key = [](double w, double h) { return std::pair<long, long>{std::lround(w * 100), std::lround(h * 100)}; };
     for (const auto& p : d.pages())
@@ -5134,6 +5196,7 @@ const std::vector<StyleField>& style_fields() {
         COMPOSIX_SF("italic", "Slant", italic),
         COMPOSIX_SF("no_break", "No break", no_break),   // s075
         COMPOSIX_SF("tracking", "Tracking", tracking),   // s260
+        COMPOSIX_SF("hscale", "Horizontal scale", hscale),   // s364
         COMPOSIX_SF("shift", "Baseline shift", shift),
         COMPOSIX_SF("position", "Position", position),
         COMPOSIX_SF("caps", "Case", caps),
@@ -5153,6 +5216,7 @@ const std::vector<StyleField>& style_fields() {
         COMPOSIX_SF("tabs", "Tabs", tabs),
         COMPOSIX_SF("drop_lines", "Drop cap", drop_lines),
         COMPOSIX_SF("drop_chars", "Drop letters", drop_chars),
+        COMPOSIX_SF("drop_gap", "Drop gap", drop_gap),   // s374c
         COMPOSIX_SF("align_grid", "Baseline grid", align_grid),
         // s183: span / split columns ride together (one choice sets them).
         StyleField{"span", "Span columns",
@@ -5166,6 +5230,7 @@ const std::vector<StyleField>& style_fields() {
         COMPOSIX_SF("keep_next", "Keep with next", keep_next),
         COMPOSIX_SF("keep_lines", "Keep lines", keep_lines),
         COMPOSIX_SF("start", "Start", start),
+        COMPOSIX_SF("contents", "Contents level", contents),   // s374
         COMPOSIX_SF("rule_above", "Rule above", rule_above),
         COMPOSIX_SF("rule_below", "Rule below", rule_below),
         COMPOSIX_SF("list", "List", list),
@@ -5328,6 +5393,7 @@ Style para_style(const Doc& d, const Para& p) {   // s093
     if (o.keep_lines) s.keep_lines = *o.keep_lines;
     if (o.hyphenate) s.hyphenate = *o.hyphenate;
     if (o.tabs) s.tabs = *o.tabs;   // s157
+    s.tracking += p.fit;   // s358: its fit, over everything
     return s;
 }
 
@@ -5366,14 +5432,14 @@ std::string style_edit_label(const std::string& key) {   // s164
         {"font", "Font"}, {"ssize", "Size"}, {"leading", "Leading"}, {"bold", "Weight"}, {"italic", "Slant"},
         {"align", "Align"}, {"before", "Space before"}, {"after", "Space after"}, {"top_space", "Space at the top"}, {"lindent", "Left indent"},
         {"rindent", "Right indent"}, {"findent", "First indent"}, {"indent_after", "Indent when"}, {"tabs", "Tabs"},
-        {"drop_lines", "Drop cap"}, {"drop_chars", "Drop letters"}, {"color", "Color"}, {"color_tint", "Tint"},
+        {"drop_lines", "Drop cap"}, {"drop_chars", "Drop letters"}, {"drop_gap", "Drop gap"}, {"color", "Color"}, {"color_tint", "Tint"},
         {"nobreak", "No break"}, {"next_style", "Next style"}, {"list_cont", "Numbering"}, {"list_level", "Level"}, {"list_parent", "Number as"}, {"list_mstyle", "Marker style"},
         {"list_type", "List"}, {"list_bullet", "Bullet"}, {"list_num", "Numbers"}, {"list_hang", "Hang"},
-        {"pstart", "Start"}, {"keep_next", "Keep with next"}, {"keep_lines", "Keep lines"},
+        {"pstart", "Start"}, {"contents", "Contents level"}, {"keep_next", "Keep with next"}, {"keep_lines", "Keep lines"},
         {"hyph_limit", "Hyphens in a row"}, {"hyph_shortest", "Shortest word"}, {"hyph_last_word", "Hyphenate last word"},
         {"hyphenate", "Hyphenate"}, {"align_grid", "Align to grid"}, {"span", "Span columns"}, {"lang", "Language"}, {"clang", "Language"},
         {"split_gutter", "Split gutter"}, {"split_run", "Split together"},
-        {"track", "Tracking"}, {"bshift", "Baseline shift"}, {"cpos", "Position"}, {"ccase", "Case"}, {"uline", "Underline"},
+        {"track", "Tracking"}, {"hscale", "Horizontal scale"}, {"bshift", "Baseline shift"}, {"cpos", "Position"}, {"ccase", "Case"}, {"uline", "Underline"},
         {"strike", "Strikethrough"}};   // s263
     if (const auto it = labels.find(key); it != labels.end()) return it->second;
     if (key.rfind("ot_", 0) == 0) {   // s264
@@ -5415,6 +5481,7 @@ void style_edit(const Doc& d, Style& st, const std::string& key, const std::stri
     if (key == "nobreak") { if (!para) st.no_break = choice == "1"; return; }
     // s260: character attributes -- either kind of style.
     if (key == "track") { st.tracking = std::clamp(std::stod(choice), -1000.0, 10000.0); return; }
+    if (key == "hscale") { st.hscale = std::clamp(std::stod(choice), kMinHScale, kMaxHScale); return; }   // s364
     if (key == "bshift") { st.shift = std::clamp(std::stod(choice), -1000.0, 1000.0); return; }
     if (key == "cpos") { st.position = std::clamp(std::stoi(choice), 0, 2); return; }
     if (key == "ccase") { st.caps = std::clamp(std::stoi(choice), 0, 2); return; }
@@ -5430,6 +5497,7 @@ void style_edit(const Doc& d, Style& st, const std::string& key, const std::stri
     else if (key == "tabs") st.tabs = tab_preset(d, choice);
     else if (key == "drop_lines") st.drop_lines = std::stoi(choice);
     else if (key == "drop_chars") st.drop_chars = std::stoi(choice);
+    else if (key == "drop_gap") st.drop_gap = std::stod(choice) < 0 ? -1 : std::clamp(std::stod(choice), 0.0, 72.0);   // s374c
     else if (key == "next_style") st.next = choice;
     else if (key == "list_cont") st.list.continues = choice == "1";
     else if (key == "list_level") st.list.level = std::clamp(std::stoi(choice), 1, 9);
@@ -5444,6 +5512,7 @@ void style_edit(const Doc& d, Style& st, const std::string& key, const std::stri
     else if (key == "list_num") st.list.numbering = static_cast<Numbering>(std::clamp(std::stoi(choice), 0, 4));
     else if (key == "list_hang") st.list.hang = std::stod(choice);
     else if (key == "pstart") st.start = static_cast<ParaStart>(std::clamp(std::stoi(choice), 0, 5));
+    else if (key == "contents") st.contents = std::clamp(std::stoi(choice), 0, 3);   // s374
     else if (key == "keep_next") st.keep_next = std::clamp(std::stoi(choice), 0, 5);   // s257: lines
     else if (key == "keep_lines") st.keep_lines = std::stoi(choice);
     else if (key == "hyph_limit") st.hyph_limit = std::max(0, std::stoi(choice));
@@ -5506,10 +5575,10 @@ std::string style_key_of_edit(const std::string& e) {   // s092
         {"nobreak", "no_break"}, {"color", "color"}, {"color_tint", "color_tint"}, {"align", "align"},
         {"before", "space_before"}, {"after", "space_after"}, {"top_space", "top_space"}, {"lindent", "left_indent"}, {"rindent", "right_indent"},
         {"findent", "first_indent"}, {"indent_after", "skip_after_heading"}, {"tabs", "tabs"}, {"drop_lines", "drop_lines"},
-        {"drop_chars", "drop_chars"}, {"span", "span"}, {"split_gutter", "span"}, {"split_run", "span"}, {"align_grid", "align_grid"}, {"hyphenate", "hyphenate"}, {"lang", "lang"}, {"clang", "lang"}, {"hyph_limit", "hyph_limit"},
+        {"drop_chars", "drop_chars"}, {"drop_gap", "drop_gap"}, {"span", "span"}, {"split_gutter", "span"}, {"split_run", "span"}, {"align_grid", "align_grid"}, {"hyphenate", "hyphenate"}, {"lang", "lang"}, {"clang", "lang"}, {"hyph_limit", "hyph_limit"},
         {"hyph_shortest", "hyph_shortest"}, {"hyph_last_word", "hyph_last_word"}, {"keep_next", "keep_next"},
-        {"keep_lines", "keep_lines"}, {"pstart", "start"},
-        {"track", "tracking"}, {"bshift", "shift"}, {"cpos", "position"}, {"ccase", "caps"}, {"uline", "underline"}, {"strike", "strike"}};   // s260
+        {"keep_lines", "keep_lines"}, {"pstart", "start"}, {"contents", "contents"},
+        {"track", "tracking"}, {"hscale", "hscale"}, {"bshift", "shift"}, {"cpos", "position"}, {"ccase", "caps"}, {"uline", "underline"}, {"strike", "strike"}};   // s260
     if (const auto it = m.find(e); it != m.end()) return it->second;
     if (e.rfind("ot_", 0) == 0) return "ot";   // s264
     if (e.rfind("rule_a", 0) == 0) return "rule_above";
@@ -6309,6 +6378,68 @@ int style_uses(const Doc& d, const Doc::Id& style) {
         const auto* s = d.as<Style>(id);
         n += id != style && s->list.type != ListType::None && s->list.marker_style == style;
     }
+    return n;
+}
+
+int replace_style(DocJournal& j, Doc& d, const Doc::Id& from, const Doc::Id& to, bool remove) {   // s360
+    const auto* a = d.as<Style>(from);
+    const auto* b = d.as<Style>(to);
+    if (!a || !b || from == to || a->kind != b->kind) return -1;
+    int n = 0;
+    std::vector<Doc::Id> ids;
+    const auto swap_para = [&](Para& p) {
+        int k = 0;
+        if (p.style == from) { p.style = to; ++k; }
+        for (auto& r : p.runs) if (r.style == from) { r.style = to; ++k; }
+        for (auto& t : p.tables)
+            for (auto& row : t.rows)
+                for (auto& c : row.cells)
+                    for (auto& cp : c.paras) {
+                        if (cp.style == from) { cp.style = to; ++k; }
+                        for (auto& r : cp.runs) if (r.style == from) { r.style = to; ++k; }
+                    }
+        return k;
+    };
+    std::map<Doc::Id, Story> stories;
+    for (const auto& sid : d.ids_of<Story>()) {
+        Story s = *d.as<Story>(sid);
+        int k = 0;
+        for (auto& p : s.paras) k += swap_para(p);
+        if (k) { stories[sid] = std::move(s); ids.push_back(sid); n += k; }
+    }
+    std::map<Doc::Id, GenList> lists;
+    for (const auto& lid : d.ids_of<GenList>()) {
+        GenList g = *d.as<GenList>(lid);
+        int k = 0;
+        for (auto& fs : g.from_styles) if (fs == from) { fs = to; ++k; }
+        if (k) { lists[lid] = std::move(g); ids.push_back(lid); n += k; }
+    }
+    std::map<Doc::Id, Style> markers;
+    for (const auto& id : d.ids_of<Style>()) {
+        const auto* s = d.as<Style>(id);
+        if (id != from && s->list.type != ListType::None && s->list.marker_style == from) {
+            Style t = *s;
+            t.list.marker_style = to;
+            markers[id] = std::move(t);
+            ids.push_back(id);
+            ++n;
+        }
+    }
+    if (n == 0 && !remove) return 0;
+    if (remove) {   // what deleting it touches: it, and the styles based on it / following it
+        ids.push_back(from);
+        for (const auto& id : d.ids_of<Style>()) {
+            const auto* s = d.as<Style>(id);
+            if (id != from && (s->based_on == from || s->next == from) && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+        }
+    }
+    const std::string label = remove ? "Delete Style \u201c" + a->name + "\u201d" : "Change Style to \u201c" + b->name + "\u201d";
+    j.run(label, ids, [&] {
+        for (auto& [id, s] : stories) d.put(id, s);
+        for (auto& [id, g] : lists) d.put(id, g);
+        for (auto& [id, s] : markers) d.put(id, s);
+        if (remove) delete_styles(j, d, {from});   // nothing uses it now (a run inside a run just writes)
+    });
     return n;
 }
 
@@ -7282,7 +7413,27 @@ const std::vector<Verb>& verbs() {
         {"set_turn", [](DocJournal& j, Doc& d) { set_turn(j, d, {"frame.1", "frame.4"}, 12.5, 8, 0, "Rotation"); }},
         {"set_author", [](DocJournal& j, Doc& d) { set_author(j, d, "Scott"); }},   // s239
         {"set_reflow", [](DocJournal& j, Doc& d) { set_reflow(j, d, !d.settings().reflow); }},   // s255
-        {"set_reflow_mode", [](DocJournal& j, Doc& d) { set_reflow_mode(j, d, 2); }},   // s256
+        {"set_reflow_mode", [](DocJournal& j, Doc& d) { set_reflow_mode(j, d, 2); }},
+        {"set_fit_limit", [](DocJournal& j, Doc& d) { set_fit_limit(j, d, 20); }},   // s358
+        {"set_fit_live", [](DocJournal& j, Doc& d) { set_fit_live(j, d, !d.settings().fit_live); }},   // s362
+        {"replace_style", [](DocJournal& j, Doc& d) {   // s360: the first paragraph style used, to another, and gone
+            Doc::Id from, to;
+            for (const auto& id : d.ids_of<Style>())
+                if (d.as<Style>(id)->kind == StyleKind::Paragraph) {
+                    if (from.empty() && style_uses(d, id) > 0) from = id;
+                    else if (to.empty() && id != from) to = id;
+                }
+            replace_style(j, d, from, to, true);
+        }},
+        {"settle_fits", [](DocJournal& j, Doc& d) {   // s359: a fit put in (as Fit does), then accepted
+            j.run("Fit", {"story.1"}, [&] {   // (one step: a run inside a run just writes)
+                Story s = *d.as<Story>("story.1");
+                s.paras[0].fit = -4;
+                s.paras[0].fit_state = FitState::Fitted;
+                d.put("story.1", s);
+                settle_fits(j, d, "story.1", {}, true);
+            });
+        }},   // s256
         {"set_running", [](DocJournal& j, Doc& d) { set_running(j, d, 0, d.ids_of<Style>().front()); }},   // s240
         {"scale_frames", [](DocJournal& j, Doc& d) { scale_frames(j, d, {"frame.4", "frame.5"}, 1.5, 0.75, 100, 100); }},   // s232
         {"set_scale", [](DocJournal& j, Doc& d) { set_scale(j, d, {"frame.1"}, 1.25, 1.25, 8); }},

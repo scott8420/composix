@@ -971,14 +971,29 @@ void part8() {
             const auto px = L::psd_decode(psd(3, 2, 1, 8, 3, "", false, 0, data), w, h);
             check("PSD: RGB raw", w == 2 && h == 1 && px.size() == 2 && at(px, 2, 0, 0) == 0xFFFF0000u && at(px, 2, 1, 0) == 0xFF0000FFu);
         }
-        {   // RGB + transparency, PackBits, 4 x 1: each channel's row a run of 4 (counts first)
+        {   // RGB + transparency, PackBits, 4 x 1: each channel's row a run of 4 (counts first).
+            // s371: stored MATTED WITH WHITE, as Photoshop writes it -- straight
+            // (0x40, 0x80, 0xC0) at alpha 0x80 is stored (0x9F, 0xBF, 0xDF).
             B counts, rows;
-            const unsigned char v[4] = {0x40, 0x80, 0xC0, 0x80};   // R G B A
+            const unsigned char v[4] = {0x9F, 0xBF, 0xDF, 0x80};   // R G B A, matted
             for (int c = 0; c < 4; ++c) { counts += be16(2); rows += B{static_cast<char>(-3), static_cast<char>(v[c])}; }
             const auto px = L::psd_decode(psd(4, 4, 1, 8, 3, "", true, 1, counts + rows), w, h);
             const auto p = px.empty() ? 0u : px[3];
-            check("PSD: PackBits, the merged picture's transparency (premultiplied)",
-                  w == 4 && px.size() == 4 && (p >> 24) == 0x80 && ((p >> 16) & 0xFF) == 0x40 * 0x80 / 255);
+            const auto near = [](unsigned a, unsigned b) { return (a > b ? a - b : b - a) <= 1; };
+            check("PSD: PackBits, the merged picture's transparency (premultiplied), the white matte taken out (s371)",
+                  w == 4 && px.size() == 4 && (p >> 24) == 0x80 && near((p >> 16) & 0xFF, 0x40 * 0x80 / 255) &&
+                      near((p >> 8) & 0xFF, 0x80 * 0x80 / 255) && near(p & 0xFF, 0xC0 * 0x80 / 255));
+            // s371: a 16-bit file says so in its Lr16 block (an empty layer info first).
+            const auto deep = [&](bool neg) {
+                B s = B("8BPS") + be16(1) + B(6, '\0') + be16(4) + be32(1) + be32(1) + be16(16) + be16(3) + be32(0) + be32(0);
+                const B lr16 = B("8BIM") + B("Lr16") + be32(4) + be16(neg ? 0xFFFF : 1) + be16(0);
+                s += be32(static_cast<unsigned>(8 + lr16.size())) + be32(0) + be32(0) + lr16;
+                return s + be16(0) + be16(0xFFFF) + be16(0x0000) + be16(0x0000) + be16(0x0000);   // white? no: R 1.0, G B 0, A 0
+            };
+            const auto d1 = L::psd_decode(deep(true), w, h);
+            const auto d0 = L::psd_decode(deep(false), w, h);
+            check("PSD: 16-bit, Lr16's negative count -- the 4th channel is transparency (s371)",
+                  d1.size() == 1 && (d1[0] >> 24) == 0 && d0.size() == 1 && (d0[0] >> 24) == 0xFF);
             const auto opaque = L::psd_decode(psd(4, 4, 1, 8, 3, "", false, 1, counts + rows), w, h);
             check("PSD: an extra channel without the flag -- not transparency", !opaque.empty() && (opaque[0] >> 24) == 0xFF);
         }

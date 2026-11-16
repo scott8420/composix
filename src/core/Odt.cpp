@@ -113,9 +113,11 @@ Props Book::resolved(const std::string& name) const {
         if (out.strike < 0) out.strike = p.strike;
         if (out.features.empty()) out.features = p.features;   // s266
         if (out.kerning < 0) out.kerning = p.kerning;
+        if (out.text_scale < 0) out.text_scale = p.text_scale;   // s365
         if (out.orphans < 0) out.orphans = p.orphans;
         if (out.widows < 0) out.widows = p.widows;
         if (out.master.empty()) out.master = p.master;
+        if (out.drop_lines < 0) { out.drop_lines = p.drop_lines; out.drop_chars = p.drop_chars; out.drop_gap = p.drop_gap; }   // s374b, s374c
     };
     std::string fam;
     std::string at = name;
@@ -188,6 +190,13 @@ void read_props(const Node& st, Props& p, const std::map<std::string, std::strin
         if (const auto* k = pp->attr("fo:keep-with-next")) p.keep_next = *k == "always" ? 1 : 0;   // s257
         if (const auto* o = pp->attr("fo:orphans")) p.orphans = std::max(0, std::atoi(o->c_str()));
         if (const auto* w = pp->attr("fo:widows")) p.widows = std::max(0, std::atoi(w->c_str()));
+        if (const auto* dc = pp->child("style:drop-cap")) {   // s374b
+            const int lines = std::atoi(dc->attr_or("style:lines", "1").c_str());
+            p.drop_lines = lines >= 2 ? std::min(lines, 10) : 0;
+            const auto len = dc->attr_or("style:length", "1");
+            p.drop_chars = len == "word" ? -2 : std::clamp(std::atoi(len.c_str()), 1, 20);
+            if (const auto* g = dc->attr("style:distance")) p.drop_gap = length(*g, -1);   // s374c
+        }
     }
     if (const auto* tp = st.child("style:text-properties")) {
         if (const auto* fn = tp->attr("style:font-name")) {
@@ -201,6 +210,7 @@ void read_props(const Node& st, Props& p, const std::map<std::string, std::strin
             if (!feats.empty()) p.features = feats;
         }
         if (const auto* lk = tp->attr("style:letter-kerning")) p.kerning = *lk == "false" ? 0 : 1;
+        if (const auto* ts = tp->attr("style:text-scale"); ts && !ts->empty()) p.text_scale = std::atof(ts->c_str());   // s365 (K3): "80%"
         if (const auto* fs = tp->attr("fo:font-size"); fs && !fs->empty() && fs->back() != '%') p.size = length(*fs, -1);
         if (const auto* fw = tp->attr("fo:font-weight")) p.bold = (*fw == "bold" || std::atoi(fw->c_str()) >= 600) ? 1 : 0;
         if (const auto* fst = tp->attr("fo:font-style")) p.italic = (*fst == "italic" || *fst == "oblique") ? 1 : 0;

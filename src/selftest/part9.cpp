@@ -1,11 +1,19 @@
+#include "layout/OdtImport.hpp"
+#include "core/Zip.hpp"
+#include "core/Xml.hpp"
+#include "layout/Epub.hpp"
+#include <array>
 // composix_selftest, part 9 (s256: part8 had grown to 3800 lines).
 #include "Selftest.hpp"
 #include "layout/Composition.hpp"
+#include "layout/Preflight.hpp"
 #include "core/Spell.hpp"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <plate/pango.hpp>
+#include <cairo.h>
+#include <fontconfig/fontconfig.h>
 
 namespace cxtest {
 namespace {
@@ -35,6 +43,11 @@ void set_text(core::Doc& d, core::DocJournal& j, const std::string& text) {
 }
 }  // namespace
 
+std::string slug_of(const std::string& id) {   // s374: a style id as the EPUB's class name (layout/Epub.cpp's slug)
+    std::string s;
+    for (const char c : id) s += std::isalnum(static_cast<unsigned char>(c)) ? c : '-';
+    return s;
+}
 void part9() {
     // ── s256: text reflow takes away the pages the text no longer reaches ────
     {
@@ -4128,7 +4141,7 @@ void part9() {
         }
         check("size: every page at the old size follows", all);
         check("size: a master of its own size keeps it", cover.empty() || std::abs(d.as<core::Master>(cover)->w - (w0 + 36)) < 1e-6);
-        check("size: the trim follows", std::abs(d.settings().trim_w - 396) < 1e-6 && D::book_page_size(d).first == 396);
+        check("size: the trim follows", std::abs(d.settings().trim_w - 396) < 1e-6 && D::book_page_size(d).w == 396);
         {   // the body frames kept to the margins refit
             bool fits = true;
             for (const auto& f : d.ids_of<core::Frame>()) {
@@ -4141,7 +4154,7 @@ void part9() {
         }
         check("size: book trims offered", D::book_trims().size() >= 6 && D::book_trims()[3].w == 432);
         j.undo();
-        check("size: undone", D::book_page_size(d).first == w0);
+        check("size: undone", D::book_page_size(d).w == w0);
         // a page added after one in the body's flow takes a frame, threaded in
         const auto chain = L::thread_frames(d, "story.1");
         std::string at;
@@ -4340,6 +4353,1140 @@ void part9() {
         check("nothing else (a whole paragraph, a one-line one)", ps.size() == 3, got);
         const auto w = std::find_if(ps.begin(), ps.end(), [](const L::CompProblem& p) { return p.kind == L::CompProblem::Widow; });
         check("the widow's box: its line (y, height, a width)", w != ps.end() && w->box.y == 0 && w->box.h == 12 && w->box.w > 0);
+    }
+    // -- s358: fits planned and put in -- the rules, not one machine's lines --
+    {
+        std::cout << "--- s358 fitting widows, orphans, runts ---\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 10);
+        core::Story st = *d.as<core::Story>("story.1");
+        const std::string sty = st.paras[0].style;
+        st.paras.clear();
+        const char* words[] = {"The", "oak", "stood", "hollow", "at", "the", "edge", "of", "the", "wood,", "and", "children", "went", "there"};
+        unsigned seed = 7;
+        for (int k = 0; k < 120; ++k) {   // paragraphs of every length: problems somewhere, whatever the fonts
+            seed = seed * 1103515245u + 12345u;
+            const int n = 4 + static_cast<int>((seed >> 16) % 70);
+            std::string t;
+            for (int w = 0; w < n; ++w) t += std::string(w ? " " : "") + words[(w + k) % 14];
+            st.paras.push_back({sty, t + "."});
+        }
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        L::reflow_pages(j, d, "story.1");
+        const auto n0 = static_cast<int>(L::composition_problems(d, "story.1", L::flow_story(d, "story.1")).size());
+        const auto snap = core::to_json(d);
+        const auto plan = L::plan_fits(d, "story.1", 10);
+        check("planned on a copy: the document untouched", core::to_json(d) == snap);
+        check("before: the problems as found", plan.before == n0, std::to_string(plan.before) + " / " + std::to_string(n0));
+        check("never more problems after", plan.after <= plan.before, std::to_string(plan.before) + " -> " + std::to_string(plan.after) + ", " +
+                                                                         std::to_string(plan.fits.size()) + " fits, " + std::to_string(plan.tries) + " tries");
+        bool within = true;
+        for (const auto& f : plan.fits) within = within && f.fit != 0 && std::abs(f.fit) <= 10 + 1e-9;
+        check("each fit within the limit", within);
+        if (!plan.fits.empty()) {
+            check("put in, one step", L::apply_fits(j, d, "story.1", plan.fits));
+            const auto fl = L::flow_story(d, "story.1");
+            check("after: as planned", static_cast<int>(L::composition_problems(d, "story.1", fl).size()) == plan.after);
+            const auto shown = L::composition_problems(d, "story.1", fl, true);
+            check("fitted paragraphs shown", std::any_of(shown.begin(), shown.end(), [](const L::CompProblem& c) { return c.kind == L::CompProblem::Fitted && c.fit != 0; }));
+            const auto saved = core::to_json(d);
+            core::Doc back;
+            check("saved and read: the fits kept", core::from_json(back, saved) && back.as<core::Story>("story.1")->paras == d.as<core::Story>("story.1")->paras);
+            const auto again = L::plan_fits(d, "story.1", 10);
+            check("planned again: fitted paragraphs not tried", std::none_of(again.fits.begin(), again.fits.end(), [&](const L::FitTry& f) {
+                return d.as<core::Story>("story.1")->paras[static_cast<std::size_t>(f.para)].fit_state != core::FitState::None; }));
+            j.undo();
+            check("undone in one", core::to_json(d) == snap);
+        }
+        core::Para p0 = d.as<core::Story>("story.1")->paras[0];
+        const double t0 = core::doc::para_style(d, p0).tracking;
+        p0.fit = -6;
+        check("a fit is tracking on top of the style's", core::doc::para_style(d, p0).tracking == t0 - 6);
+    }
+    // -- s359: fits accepted / rejected; one problem fitted; Preflight's lines --
+    {
+        std::cout << "--- s359 accept / reject; one problem; Preflight ---\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 10);
+        core::Story st = *d.as<core::Story>("story.1");
+        const std::string sty = st.paras[0].style;
+        st.paras.clear();
+        for (int k = 0; k < 6; ++k) st.paras.push_back({sty, "Words " + std::to_string(k)});
+        st.paras[1].fit = -4; st.paras[1].fit_state = core::FitState::Fitted;
+        st.paras[3].fit = 6;  st.paras[3].fit_state = core::FitState::Fitted;
+        st.paras[4].fit = 2;  st.paras[4].fit_state = core::FitState::Fitted;
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        const auto para = [&](int k) { return d.as<core::Story>("story.1")->paras[static_cast<std::size_t>(k)]; };
+        check("accept one: kept, Accepted", core::doc::settle_fits(j, d, "story.1", {1}, true) && para(1).fit == -4 &&
+                                                para(1).fit_state == core::FitState::Accepted && para(3).fit_state == core::FitState::Fitted);
+        check("reject one: taken out, Rejected", core::doc::settle_fits(j, d, "story.1", {3}, false) && para(3).fit == 0 &&
+                                                     para(3).fit_state == core::FitState::Rejected);
+        check("a paragraph not fitted: nothing to do", !core::doc::settle_fits(j, d, "story.1", {0}, true));
+        check("accept all: the rest", core::doc::settle_fits(j, d, "story.1", {}, true) && para(4).fit_state == core::FitState::Accepted &&
+                                          para(3).fit_state == core::FitState::Rejected);
+        check("nothing left: nothing done", !core::doc::settle_fits(j, d, "story.1", {}, false));
+        j.undo();
+        check("undone: the one step back", para(4).fit_state == core::FitState::Fitted);
+        // the rejected paragraph isn't tried again; accepted ones neither
+        const auto plan = L::plan_fits(d, "story.1", 30);
+        check("rejected / accepted / fitted: never tried", std::none_of(plan.fits.begin(), plan.fits.end(), [](const L::FitTry& f) { return f.para == 1 || f.para == 3 || f.para == 4; }));
+    }
+    {
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 10);
+        core::Story st = *d.as<core::Story>("story.1");
+        const std::string sty = st.paras[0].style;
+        st.paras.clear();
+        unsigned seed = 11;
+        for (int k = 0; k < 120; ++k) {
+            seed = seed * 1103515245u + 12345u;
+            const int n = 4 + static_cast<int>((seed >> 16) % 70);
+            std::string t;
+            for (int w = 0; w < n; ++w) t += std::string(w ? " " : "") + (w % 3 ? "oak" : "hollow");
+            st.paras.push_back({sty, t + "."});
+        }
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        L::reflow_pages(j, d, "story.1");
+        const auto probs = L::composition_problems(d, "story.1", L::flow_story(d, "story.1"));
+        if (!probs.empty()) {
+            const int only = probs.front().para;
+            const auto plan = L::plan_fits(d, "story.1", 30, 2, 3, {}, only);
+            check("one problem: only its fits (it, or the three before)", std::all_of(plan.fits.begin(), plan.fits.end(), [&](const L::FitTry& f) {
+                return f.para <= only && f.para >= only - 3; }) && plan.fits.size() <= 1, std::to_string(plan.fits.size()));
+        }
+        L::FlowCache fc;
+        const auto issues = L::preflight_issues(d, fc, {});
+        const int lines = static_cast<int>(std::count_if(issues.begin(), issues.end(), [](const L::Issue& i) { return i.kind == "composition"; }));
+        int kinds = 0;
+        for (auto k : {L::CompProblem::Widow, L::CompProblem::Orphan, L::CompProblem::Runt})
+            kinds += std::any_of(probs.begin(), probs.end(), [k](const L::CompProblem& c) { return c.kind == k; });
+        check("Preflight: a line for each kind found, Info (not counted)", lines == kinds && L::problem_count(issues) == L::problem_count(
+            [&] { auto v = issues; std::erase_if(v, [](const L::Issue& i) { return i.kind == "composition" || i.kind == "fit"; }); return v; }()),
+              std::to_string(lines) + " / " + std::to_string(kinds));
+    }
+    // -- s360: a style's text given another style; deleted, replaced --
+    {
+        std::cout << "--- s360 replace a style ---\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        core::load_sample(d);
+        std::vector<std::string> paras, chars;
+        for (const auto& id : d.ids_of<core::Style>())
+            (d.as<core::Style>(id)->kind == core::StyleKind::Paragraph ? paras : chars).push_back(id);
+        std::string from;
+        for (const auto& id : paras) if (core::doc::style_uses(d, id) > 0) { from = id; break; }
+        std::string to;
+        for (const auto& id : paras) if (id != from) { to = id; break; }
+        check("a used paragraph style and another", !from.empty() && !to.empty());
+        const int u0 = core::doc::style_uses(d, from), t0 = core::doc::style_uses(d, to);
+        if (!chars.empty()) check("kinds differ: not done", core::doc::replace_style(j, d, from, chars.front(), false) == -1);
+        check("the same style: not done", core::doc::replace_style(j, d, from, from, false) == -1);
+        const auto snap = core::to_json(d);
+        const int n = core::doc::replace_style(j, d, from, to, false);
+        check("change all to: every use moved, the style kept", n == u0 && core::doc::style_uses(d, from) == 0 &&
+                                                                core::doc::style_uses(d, to) == t0 + u0 && d.as<core::Style>(from) != nullptr,
+              std::to_string(n) + " / " + std::to_string(u0));
+        j.undo();
+        check("undone in one", core::to_json(d) == snap);
+        // a style based on it keeps its look when it goes
+        core::Style kid = *d.as<core::Style>(from);
+        kid.name = "Kid";
+        kid.based_on = from;
+        j.run("Kid", {"style.kid"}, [&] { d.put("style.kid", kid); });
+        const auto snap2 = core::to_json(d);
+        check("delete and replace: done", core::doc::replace_style(j, d, from, to, true) == u0 && !d.as<core::Style>(from) &&
+                                              core::doc::style_uses(d, to) == t0 + u0);
+        check("a style based on it: based on its base now", d.as<core::Style>("style.kid") && d.as<core::Style>("style.kid")->based_on != from);
+        j.undo();
+        check("undone in one: the style back, its text back", core::to_json(d) == snap2);
+        // a table's cell
+        core::Story st = *d.as<core::Story>(d.ids_of<core::Story>().front());
+        core::Table t;
+        core::TableRow r;
+        core::TableCell c;
+        c.paras.push_back({from, "In a cell"});
+        r.cells.push_back(c);
+        t.rows.push_back(r);
+        st.paras.back().tables.push_back(t);
+        const auto sid = d.ids_of<core::Story>().front();
+        j.run("Cell", {sid}, [&] { d.put(sid, st); });
+        core::doc::replace_style(j, d, from, to, false);
+        check("a table's cell paragraph too", d.as<core::Story>(sid)->paras.back().tables.back().rows[0].cells[0].paras[0].style == to);
+    }
+    // -- s362: fit as you work -- the edit's paragraphs, the ones near it, fitted there only --
+    {
+        std::cout << "--- s362 fit as you work ---\n";
+        core::Story a;
+        for (int k = 0; k < 8; ++k) a.paras.push_back({"s", "Paragraph " + std::to_string(k) + " words."});
+        auto b = a;
+        check("alike: no edit", !L::edited_paras(a, b).any());
+        b.paras[3].fit = -6;
+        b.paras[3].fit_state = core::FitState::Fitted;
+        check("a fit alone isn't an edit", !L::edited_paras(a, b).any());
+        b = a;
+        b.paras[3].text += " more";
+        check("a word typed: its paragraph", L::edited_paras(a, b) == L::ParaSpan{3, 3});
+        b = a;
+        b.paras.insert(b.paras.begin() + 4, core::Para{"s", "new"});
+        b.paras[3].text = "Paragraph 3";
+        check("Enter in a paragraph: both halves", L::edited_paras(a, b) == L::ParaSpan{3, 4});
+        b = a;
+        b.paras.erase(b.paras.begin() + 5);
+        check("a paragraph deleted: the one now at its place", L::edited_paras(a, b) == L::ParaSpan{5, 5});
+        b = a;
+        b.paras.pop_back();
+        check("the last deleted: the new last", L::edited_paras(a, b) == L::ParaSpan{6, 6});
+        b = a;
+        b.paras[1].style = "t";
+        b.paras[6].text = "x";
+        check("two apart: from the first to the last", L::edited_paras(a, b) == L::ParaSpan{1, 6});
+        // near: the frames holding the edit and the one after (a flow set by hand)
+        L::StoryFlow f;
+        const auto line = [](int para) { L::Line l; l.para = para; l.h = 12; return l; };
+        L::FrameText f0, f1, f2, f3;
+        f0.lines = {line(0), line(1), line(1)};
+        f1.lines = {line(1), line(2), line(3)};
+        f2.lines = {line(3), line(4)};
+        f3.lines = {line(5), line(6)};
+        f.frames = {f0, f1, f2, f3};
+        check("near paragraph 0: its frame and the next", L::near_edit(f, {0, 0}) == L::ParaSpan{0, 3});
+        check("frames_after 0: its own frame only", L::near_edit(f, {0, 0}, 0) == L::ParaSpan{0, 1});
+        check("near paragraph 3 (two frames): both and the next", L::near_edit(f, {3, 3}) == L::ParaSpan{1, 6});
+        check("near the last frame: no frame past it", L::near_edit(f, {6, 6}) == L::ParaSpan{5, 6});
+        check("an edit not set (overset): nothing near", !L::near_edit(f, {9, 9}).any());
+    }
+    {
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 10);
+        core::Story st = *d.as<core::Story>("story.1");
+        const std::string sty = st.paras[0].style;
+        st.paras.clear();
+        const char* words[] = {"The", "oak", "stood", "hollow", "at", "the", "edge", "of", "the", "wood,", "and", "children", "went", "there"};
+        unsigned seed = 7;
+        for (int k = 0; k < 120; ++k) {
+            seed = seed * 1103515245u + 12345u;
+            const int n = 4 + static_cast<int>((seed >> 16) % 70);
+            std::string t;
+            for (int w = 0; w < n; ++w) t += std::string(w ? " " : "") + words[(w + k) % 14];
+            st.paras.push_back({sty, t + "."});
+        }
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        L::reflow_pages(j, d, "story.1");
+        const auto flow = L::flow_story(d, "story.1");
+        const auto probs = L::composition_problems(d, "story.1", flow);
+        const int total = static_cast<int>(probs.size());
+        const int mid = static_cast<int>(st.paras.size()) / 2;
+        const L::ParaSpan edit{mid, mid};
+        const auto near = L::near_edit(flow, edit);
+        check("the edit is set: paragraphs near it", near.any() && near.has(mid));
+        const int near_n = static_cast<int>(std::count_if(probs.begin(), probs.end(), [&](const L::CompProblem& p) { return near.has(p.para); }));
+        const auto snap = core::to_json(d);
+        const auto plan = L::plan_fits_near(d, "story.1", 30, edit);
+        check("planned on a copy: the document untouched", core::to_json(d) == snap);
+        check("before: the problems near the edit only", plan.before == near_n,
+              std::to_string(plan.before) + " near / " + std::to_string(near_n) + " (of " + std::to_string(total) + ")");
+        check("never more problems after", plan.after <= plan.before);
+        check("fits only near (a problem's paragraph or the three before)", std::all_of(plan.fits.begin(), plan.fits.end(), [&](const L::FitTry& t) {
+            return t.para >= near.lo - 3 && t.para <= near.hi && t.fit != 0 && std::abs(t.fit) <= 30 + 1e-9; }), std::to_string(plan.fits.size()) + " fits");
+        // the paragraph being typed in is held: never moved, its problems not tried
+        int held = -1;
+        for (const auto& p : probs)
+            if (near.has(p.para)) { held = p.para; break; }
+        if (held >= 0) {
+            const auto hp = L::plan_fits_near(d, "story.1", 30, edit, held);
+            check("held: never moved", std::none_of(hp.fits.begin(), hp.fits.end(), [&](const L::FitTry& t) { return t.para == held; }));
+            const int held_n = static_cast<int>(std::count_if(probs.begin(), probs.end(), [&](const L::CompProblem& p) { return p.para == held; }));
+            check("held: its problems not counted", hp.before == near_n - held_n);
+        }
+        if (!plan.fits.empty()) {
+            check("put in as its own step", L::apply_fits(j, d, "story.1", plan.fits, L::kFitAsYouWorkLabel) && j.undo_label() == L::kFitAsYouWorkLabel);
+            const auto* top = j.top();
+            bool fit_only = top != nullptr;
+            if (top)
+                for (const auto& e : top->entries)
+                    if (e.before && e.after)
+                        if (const auto* sa = std::get_if<core::Story>(&*e.before))
+                            if (const auto* sb = std::get_if<core::Story>(&*e.after)) fit_only = fit_only && !L::edited_paras(*sa, *sb).any();
+            check("its step is no edit (no fit after a fit)", fit_only);
+            j.undo();
+            check("undone in one", core::to_json(d) == snap);
+        }
+        check("an edit nowhere near: nothing tried", L::plan_fits_near(d, "story.1", 30, {}).before == 0);
+        // the setting: off by default, a step, saved
+        check("Fit as you work: off to begin with", !d.settings().fit_live);
+        check("on: one step", core::doc::set_fit_live(j, d, true) && d.settings().fit_live && !core::doc::set_fit_live(j, d, true));
+        core::Doc back;
+        check("saved and read", core::from_json(back, core::to_json(d)) && back.settings().fit_live);
+        j.undo();
+        check("undone: off", !d.settings().fit_live);
+    }
+    // -- s363: the fit quicker -- the shape's revision, a story changed in place, one paragraph re-flowed --
+    {
+        std::cout << "--- s363 the fit quicker ---\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 60);
+        const auto shape0 = d.shape_revision();
+        const auto pages0 = d.pages();
+        core::Story st = *d.as<core::Story>("story.1");
+        st.paras[0].text += " More.";
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        check("a story put over a story: the shape as it was", d.shape_revision() == shape0 && d.revision() > shape0);
+        check("pages read the same after it", d.pages() == pages0);
+        const auto f1 = d.ids_of<core::Frame>().front();
+        core::Frame fr = *d.as<core::Frame>(f1);
+        fr.x += 1;
+        j.run("Move", {f1}, [&] { d.put(f1, fr); });
+        check("a frame put: the shape moves", d.shape_revision() == d.revision());
+        const auto shape1 = d.shape_revision();
+        const auto stories0 = d.ids_of<core::Story>().size();
+        j.run("New story", {"story.99"}, [&] { d.put("story.99", core::Story{}); });
+        check("a story added: the shape moves, ids_of follows", d.shape_revision() > shape1 && d.ids_of<core::Story>().size() == stories0 + 1,
+              std::to_string(d.shape_revision()) + " / " + std::to_string(shape1) + "; " + std::to_string(d.ids_of<core::Story>().size()));
+        j.run("Gone", {"story.99"}, [&] { d.put("story.99", std::nullopt); });
+        check("a story taken away: the shape moves, ids_of follows", d.ids_of<core::Story>().size() == stories0);
+        // modify_story: the same gate and revision as put
+        const auto r0 = d.revision();
+        const int strays0 = d.strays();
+        d.modify_story("story.1", [](core::Story& s) { s.paras[0].fit = 4; });
+        check("modify_story outside the door: a stray, the revision moved", d.strays() == strays0 + 1 && d.revision() == r0 + 1);
+        check("modify_story: no such story, nothing", !d.modify_story("story.404", [](core::Story&) {}));
+        j.run("Fit", {"story.1"}, [&] { d.modify_story("story.1", [](core::Story& s) { s.paras[0].fit = 0; }); });
+        check("inside the door: no stray, undoable", d.strays() == strays0 + 1 && d.as<core::Story>("story.1")->paras[0].fit == 0);
+        j.undo();
+        check("undone: as it was", d.as<core::Story>("story.1")->paras[0].fit == 4);
+    }
+    {
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 10);
+        core::Story st = *d.as<core::Story>("story.1");
+        const std::string sty = st.paras[0].style;
+        st.paras.clear();
+        for (int k = 0; k < 60; ++k) {
+            std::string t;
+            for (int w = 0; w < 5 + (k * 7) % 50; ++w) t += std::string(w ? " " : "") + (w % 2 ? "hollow" : "oak");
+            st.paras.push_back({sty, t + "."});
+        }
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        L::reflow_pages(j, d, "story.1");
+        const core::Story base = *d.as<core::Story>("story.1");
+        const auto f0 = L::flow_story(d, "story.1");
+        const auto lines = [](const L::StoryFlow& f) {
+            std::vector<std::array<int, 3>> v;
+            for (const auto& ft : f.frames) for (const auto& l : ft.lines) v.push_back({l.para, l.start, l.end});
+            return v;
+        };
+        bool same = true;
+        for (int c : {0, 20, 41, 59}) {
+            for (double fit : {-30.0, 30.0}) {
+                core::Story s = base;
+                s.paras[static_cast<std::size_t>(c)].fit = fit;
+                j.run("Fit", {"story.1"}, [&] { d.put("story.1", s); });
+                const auto whole = L::flow_story(d, "story.1");
+                same = same && lines(L::reflow_para(d, "story.1", base, f0, c)) == lines(whole) &&
+                       lines(L::reflow_story(d, "story.1", base, f0)) == lines(whole);
+                j.undo();
+            }
+        }
+        check("one paragraph re-flowed: the lines a whole flow gives", same);
+        const auto snap = core::to_json(d);
+        const auto plan = L::plan_fits(d, "story.1", 30);
+        check("the fit's tries in place: the document untouched, never more after", core::to_json(d) == snap && plan.after <= plan.before);
+    }
+    // -- s364 (K3): horizontal scale -- the model, the widths, the glyphs drawn --
+    {
+        std::cout << "--- s364 horizontal scale ---\n";
+        core::Style ps;
+        ps.hscale = 80;
+        core::Style cs;
+        cs.kind = core::StyleKind::Character;
+        cs.hscale = 120;
+        core::Local own;
+        check("the paragraph's scale", core::char_look(ps).hscale == 80);
+        check("a character style's over it", core::char_look(ps, &cs).hscale == 120);
+        own.hscale = 50;
+        check("its own over both", core::char_look(ps, &cs, &own).hscale == 50 && !own.empty());
+        own.hscale = 5000;
+        check("its own kept to 1 - 1000%", core::char_look(ps, &cs, &own).hscale == core::kMaxHScale);
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 2);
+        const auto fr = L::thread_frames(d, "story.1").front();
+        // one line, short: its ink measured at 100, 50 and 200%
+        const auto ink_width = [&](double pct) {
+            core::Story st = *d.as<core::Story>("story.1");
+            st.paras.resize(1);
+            st.paras[0].text = "Hollow oak";
+            st.paras[0].runs.clear();
+            core::Run r{0, static_cast<int>(st.paras[0].text.size()), ""};
+            r.local.hscale = pct;
+            if (pct != 100) st.paras[0].runs.push_back(r);
+            j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+            const auto f = L::flow_story(d, "story.1");
+            auto* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 600, 60);
+            cairo_t* cr = cairo_create(surf);
+            cairo_set_source_rgb(cr, 1, 1, 1);
+            cairo_paint(cr);
+            L::draw_frame_text(cr, d, "story.1", f, fr, 0, 0, 0);
+            cairo_destroy(cr);
+            cairo_surface_flush(surf);
+            int lo = 600, hi = -1;
+            for (int y = 0; y < 60; ++y) {
+                const auto* row = reinterpret_cast<const std::uint32_t*>(cairo_image_surface_get_data(surf) + y * cairo_image_surface_get_stride(surf));
+                for (int x = 0; x < 600; ++x)
+                    if ((row[x] & 0xffffff) != 0xffffff) { lo = std::min(lo, x); hi = std::max(hi, x); }
+            }
+            cairo_surface_destroy(surf);
+            return hi >= lo ? hi - lo + 1 : 0;
+        };
+        const int w100 = ink_width(100), w50 = ink_width(50), w200 = ink_width(200);
+        const std::string ws = std::to_string(w100) + " / " + std::to_string(w50) + " / " + std::to_string(w200);
+        check("drawn at 100%: ink", w100 > 20, ws);
+        check("50%: about half as wide (the glyphs drawn, scaled)", w50 > 0.4 * w100 && w50 < 0.6 * w100, ws);
+        check("200%: about twice", w200 > 1.8 * w100 && w200 < 2.2 * w100, ws);
+        // a long paragraph: fewer lines at 50%, every byte still set
+        const auto lines_at = [&](double pct, bool& whole) {
+            core::Story st = *d.as<core::Story>("story.1");
+            st.paras.resize(1);
+            std::string t;
+            for (int k = 0; k < 60; ++k) t += "The hollow oak stood at the edge of the wood. ";
+            st.paras[0].text = t;
+            st.paras[0].runs.clear();
+            core::Run r{0, static_cast<int>(t.size()), ""};
+            r.local.hscale = pct;
+            if (pct != 100) st.paras[0].runs.push_back(r);
+            j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+            const auto f = L::flow_story(d, "story.1");
+            int n = 0, at = 0;
+            whole = true;
+            for (const auto& ft : f.frames)
+                for (const auto& l : ft.lines) { ++n; whole = whole && l.start == at; at = l.end; }
+            whole = whole && (at == static_cast<int>(t.size()) || f.overset);
+            return n;
+        };
+        bool w1 = false, w2 = false;
+        const int n100 = lines_at(100, w1), n50 = lines_at(50, w2);
+        check("50%: fewer lines", n50 < n100, std::to_string(n100) + " -> " + std::to_string(n50));
+        check("every byte on a line, in order", w1 && w2);
+        // saved and read; a style's edit key
+        core::Doc back;
+        check("saved and read: the run's scale", core::from_json(back, core::to_json(d)) &&
+                                                   back.as<core::Story>("story.1")->paras[0].runs.front().local.hscale == 50.0);
+        core::Style e;
+        core::doc::style_edit(d, e, "hscale", "2000");
+        check("a style's Horizontal scale: kept to 1000%", e.hscale == core::kMaxHScale && core::doc::style_key_of_edit("hscale") == "hscale");
+    }
+    // -- s365 (K3): horizontal scale in the print PDF (Plate) --
+    {
+        std::cout << "--- s365 horizontal scale printed ---\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 2);
+        core::Story st = *d.as<core::Story>("story.1");
+        st.paras.resize(1);
+        st.paras[0].text = "Hollow oak stood";
+        core::Run r{0, 10, ""};
+        r.local.hscale = 50;
+        st.paras[0].runs = {r};
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        const auto out = (std::filesystem::temp_directory_path() / "composix_selftest_hscale.pdf").string();
+        L::PdfOptions opt;
+        opt.compress = false;
+        std::string err;
+        const L::ImageSource none = [](const core::Asset&, double, double) -> cairo_surface_t* { return nullptr; };
+        check("printed", L::export_print_pdf(d, out, opt, none, nullptr, &err), err);
+        std::string pdf;
+        { std::ifstream f(out, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); pdf = ss.str(); }
+        std::size_t scaled = 0;
+        for (auto k = pdf.find("0.5 0 0 1 "); k != std::string::npos; k = pdf.find("0.5 0 0 1 ", k + 1)) ++scaled;
+        check("each scaled character set half as wide (a cm each, 10 of them -- the space too)", scaled == 10, std::to_string(scaled));
+        check("the rest as before: its words still text", pdf.find("/ToUnicode") != std::string::npos);
+    }
+    // -- s365 (K3): an ODT's text-scale --
+    {
+        const std::string ns = R"( xmlns:office="o" xmlns:style="s" xmlns:text="t" xmlns:fo="f")";
+        const std::string styles = "<office:document-styles" + ns + R"(><office:styles>
+ <style:default-style style:family="paragraph"><style:text-properties fo:font-size="10pt"/></style:default-style>
+ <style:style style:name="Narrow" style:family="paragraph"><style:text-properties style:text-scale="80%"/></style:style>
+ <style:style style:name="Wide" style:family="text"><style:text-properties style:text-scale="150%"/></style:style>
+</office:styles></office:document-styles>)";
+        const std::string content = "<office:document-content" + ns + R"(><office:automatic-styles>
+ <style:style style:name="T1" style:family="text"><style:text-properties style:text-scale="60%"/></style:style>
+</office:automatic-styles><office:body><office:text>)"
+            R"(<text:p text:style-name="Narrow">Hollow <text:span text:style-name="T1">oak</text:span> <text:span text:style-name="Wide">wood</text:span></text:p>)"
+            "</office:text></office:body></office:document-content>";
+        const auto odt = core::zip::make_stored({{"mimetype", "application/vnd.oasis.opendocument.text"}, {"content.xml", content}, {"styles.xml", styles}});
+        std::string err;
+        const auto book = core::odt::read(odt, &err);
+        core::Doc d;
+        const bool ok = book && L::import_odt(d, *book, nullptr, {}, &err);
+        check("ODT text-scale: imported", ok, err);
+        if (ok) {
+            const auto& p = d.as<core::Story>(d.ids_of<core::Story>().front())->paras.at(0);
+            const auto look_at = [&](const std::string& w) {
+                const int byte = static_cast<int>(p.text.find(w));
+                for (const auto& r : p.runs)
+                    if (r.start <= byte && byte < r.end) return core::char_look(core::doc::para_style(d, p), d.as<core::Style>(r.style), &r.local);
+                return core::char_look(core::doc::para_style(d, p));
+            };
+            check("a paragraph style's 80%", look_at("Hollow").hscale == 80, std::to_string(look_at("Hollow").hscale));
+            check("a span's own 60%", look_at("oak").hscale == 60);
+            check("a text style's 150% -- a character style", look_at("wood").hscale == 150);
+        }
+    }
+    // -- s365 (K3): scaled words on a path, drawn scaled --
+    {
+        namespace D = core::doc;
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        core::load_sample(d);
+        const auto page = d.as<core::Frame>("frame.1")->owner;
+        const auto ln = D::add_path(j, d, page, {D::corner_point(100, 300), D::corner_point(500, 300)}, true);
+        D::set_text_on_path(j, d, {ln}, true, 0);
+        const auto sid = d.as<core::Frame>(ln)->story;
+        const auto width_at = [&](double pct) {
+            core::Story st = *d.as<core::Story>(sid);
+            st.paras.resize(1);
+            st.paras[0].text = "Hollow oak";
+            st.paras[0].runs.clear();
+            core::Run r{0, 10, ""};
+            r.local.hscale = pct;
+            if (pct != 100) st.paras[0].runs.push_back(r);
+            j.run("Type", {sid}, [&] { d.put(sid, st); });
+            L::FlowCache fc;
+            auto* surf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 700, 500);
+            cairo_t* cr = cairo_create(surf);
+            cairo_set_source_rgb(cr, 1, 1, 1);
+            cairo_paint(cr);
+            const auto* f = d.as<core::Frame>(ln);
+            L::draw_frame_text(cr, d, sid, fc.get(d, sid), ln, f->x, f->y, 0);
+            cairo_destroy(cr);
+            cairo_surface_flush(surf);
+            int lo = 700, hi = -1;
+            for (int y = 0; y < 500; ++y) {
+                const auto* row = reinterpret_cast<const std::uint32_t*>(cairo_image_surface_get_data(surf) + y * cairo_image_surface_get_stride(surf));
+                for (int x = 0; x < 700; ++x)
+                    if ((row[x] & 0xffffff) != 0xffffff) { lo = std::min(lo, x); hi = std::max(hi, x); }
+            }
+            cairo_surface_destroy(surf);
+            return hi >= lo ? hi - lo + 1 : 0;
+        };
+        const int a = width_at(100), b = width_at(50);
+        check("on a path: scaled words drawn, half as wide", a > 20 && b > 0.4 * a && b < 0.6 * a, std::to_string(a) + " / " + std::to_string(b));
+        const auto out = (std::filesystem::temp_directory_path() / "composix_selftest_hscale_path.pdf").string();
+        L::PdfOptions opt;
+        opt.compress = false;
+        opt.only = {page};
+        std::string err;
+        const L::ImageSource none = [](const core::Asset&, double, double) -> cairo_surface_t* { return nullptr; };
+        check("on a path: printed", L::export_print_pdf(d, out, opt, none, nullptr, &err), err);
+        std::string pdf;
+        { std::ifstream fin(out, std::ios::binary); std::stringstream ss; ss << fin.rdbuf(); pdf = ss.str(); }
+        std::size_t n = 0;
+        for (auto k = pdf.find("0.5 0 0 1 "); k != std::string::npos; k = pdf.find("0.5 0 0 1 ", k + 1)) ++n;
+        check("on a path, printed: each character scaled", n == 10, std::to_string(n));
+    }
+    // -- s366 (K3): the rows -- a style's, the words' --
+    {
+        std::cout << "--- s366 horizontal scale rows ---\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        core::load_sample(d);
+        const auto o = core::project(d, "");
+        std::map<std::string, const core::Field*> pr, cr;
+        for (const auto* it : o.in(core::Segment::Styles))
+            if (const auto* st = d.as<core::Style>(it->id)) {
+                auto& m = st->kind == core::StyleKind::Paragraph ? pr : cr;
+                if (m.empty()) for (const auto& f : it->fields) m[f.edit] = &f;
+            }
+        check("a style's Horizontal scale row: Character, typed as a percentage 1 - 1000",
+              pr.count("hscale") && pr.at("hscale")->group == "Character" && pr.at("hscale")->percent && pr.at("hscale")->hi == core::kMaxHScale &&
+                  pr.at("hscale")->value == "100%" && cr.count("hscale") && cr.at("hscale")->value == "Inherit");
+        check("its label names the step", core::doc::style_edit_label("hscale") == "Horizontal scale");
+        const int n = static_cast<int>(d.as<core::Story>("story.1")->paras[3].text.size());
+        core::doc::set_local(j, d, "story.1", {3, 0}, {3, n}, "Horizontal Scale", [](core::Local& l) { l.hscale = 80.0; });
+        std::map<std::string, std::string> v;
+        bool typed = false;
+        for (const auto& x : core::text_fields(d, "story.1", {3, 0}, {3, 2})) {
+            v[x.edit] = x.value;
+            if (x.edit == "lhscale") typed = x.percent;
+        }
+        check("the words' row: 80%, typed as a percentage", v["lhscale"] == "80%" && typed, v["lhscale"]);
+        j.undo();
+        v.clear();
+        for (const auto& x : core::text_fields(d, "story.1", {3, 0}, {3, 2})) v[x.edit] = x.value;
+        check("undone: the style's", v["lhscale"] == "Style's");
+    }
+    // -- s367: EPUB -- the package, the reading order, chapters, every file well formed --
+    {
+        std::cout << "--- s367 EPUB ---\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 2);
+        core::Style h = *d.as<core::Style>(d.as<core::Story>("story.1")->paras[0].style);
+        h.name = "Chapter Title";
+        h.size = 20;
+        core::Style cs;
+        cs.kind = core::StyleKind::Character;
+        cs.name = "Emphasis";
+        cs.size = 0;   // a character style's "inherit"
+        cs.italic = true;
+        j.run("Styles", {"style.h", "style.em"}, [&] { d.put("style.h", h); d.put("style.em", cs); });
+        core::Settings set = d.settings();
+        set.run_head = "style.h";
+        set.title = "The Hollow Oak";
+        set.author = "Scott";
+        j.run("Settings", {"doc"}, [&] { d.put("doc", set); });
+        core::Story st = *d.as<core::Story>("story.1");
+        const std::string body = st.paras[0].style;
+        st.paras.clear();
+        st.paras.push_back({"style.h", "One"});
+        st.paras.push_back({body, "Rose & thorn <said> \"she\"."});
+        st.paras.back().runs.push_back({0, 4, "style.em"});
+        st.paras.push_back({body, ""});
+        st.paras.push_back({"style.h", "Two"});
+        st.paras.push_back({body, "The oak."});
+        st.paras.push_back({"style.h", "Three"});
+        st.paras.push_back({body, "The end."});
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        L::EpubReport rep;
+        L::EpubOptions o;
+        o.modified = "2026-10-26T00:00:00Z";
+        const auto files = L::epub_files(d, o, &rep);
+        check("the mimetype first", !files.empty() && files[0].first == "mimetype" && files[0].second == "application/epub+zip");
+        check("the main story read", rep.stories.size() == 1 && rep.stories[0] == "story.1");
+        check("three chapters, at the chapter style, named by it", rep.chapters.size() == 3 && rep.chapters[0].title == "One" &&
+                                                                   rep.chapters[2].title == "Three" && rep.paragraphs == 7,
+              std::to_string(rep.chapters.size()));
+        std::map<std::string, std::string> by;
+        for (const auto& [k, v] : files) by[k] = v;
+        bool formed = true;
+        std::string bad;
+        for (const auto& [k, v] : files)
+            if (k.ends_with(".xhtml") || k.ends_with(".opf") || k.ends_with(".xml")) {
+                std::string e;
+                if (!core::xml::parse(v, &e)) { formed = false; bad = k + ": " + e; }
+            }
+        check("every XHTML, the OPF and the container well formed", formed, bad);
+        const auto opf = core::xml::parse(by["OEBPS/content.opf"]);
+        std::set<std::string> listed;
+        if (opf)
+            if (const auto* m = opf->find("manifest"))
+                for (const auto* it : m->children("item")) listed.insert("OEBPS/" + it->attr_or("href"));
+        std::set<std::string> have;
+        for (const auto& [k, v] : files) if (k.starts_with("OEBPS/") && k != "OEBPS/content.opf") have.insert(k);
+        check("the manifest lists every file", listed == have, std::to_string(listed.size()) + " / " + std::to_string(have.size()));
+        const auto* spine = opf ? opf->find("spine") : nullptr;
+        check("the spine: each chapter in order", spine && spine->children("itemref").size() == 3);
+        check("the metadata: title, author, a urn:uuid, the date",
+              by["OEBPS/content.opf"].find("<dc:title>The Hollow Oak</dc:title>") != std::string::npos &&
+                  by["OEBPS/content.opf"].find("<dc:creator>Scott</dc:creator>") != std::string::npos &&
+                  by["OEBPS/content.opf"].find("urn:uuid:") != std::string::npos &&
+                  by["OEBPS/content.opf"].find("2026-10-26T00:00:00Z") != std::string::npos);
+        check("the same identifier each export", L::epub_files(d, o)[files.size() - 1].second == by["OEBPS/content.opf"]);
+        const auto& ch1 = by["OEBPS/text/ch001.xhtml"];
+        check("a heading an h1; the words escaped; the character style a class",
+              ch1.find("<h1 id=") != std::string::npos && ch1.find("&amp; thorn &lt;said&gt; &quot;she&quot;") != std::string::npos &&
+                  ch1.find("<span class=\"c-style-em\">Rose</span>") != std::string::npos, ch1.substr(0, 600));
+        check("an empty paragraph keeps its line", ch1.find("><br/></p>") != std::string::npos);
+        const auto& css = by["OEBPS/style.css"];
+        check("the CSS: each style used -- sizes in em of the body's", css.find(".c-style-em{font-style:italic;}") != std::string::npos &&
+                                                                       css.find("font-size:1.818em") != std::string::npos, css);
+        const auto nav = core::xml::parse(by["OEBPS/nav.xhtml"]);
+        const auto* ol = nav ? nav->find("ol") : nullptr;
+        check("the nav: the three chapters", ol && ol->children("li").size() == 3 && by["OEBPS/nav.xhtml"].find(">Two</a>") != std::string::npos);
+        // the zip: the mimetype first and stored (no extra field), the rest read back
+        const auto out = (std::filesystem::temp_directory_path() / "composix_selftest.epub").string();
+        std::string err;
+        check("written", L::export_epub(d, out, o, nullptr, &err), err);
+        std::string zip;
+        { std::ifstream fin(out, std::ios::binary); std::stringstream ss; ss << fin.rdbuf(); zip = ss.str(); }
+        check("the zip opens with the mimetype, stored", zip.size() > 38 && zip.compare(0, 4, "PK\x03\x04") == 0 && zip[8] == 0 && zip[9] == 0 &&
+                                                          zip.compare(30, 8, "mimetype") == 0 && zip.compare(38, 20, "application/epub+zip") == 0);
+        bool back = true;
+        for (const auto& [k, v] : files) back = back && core::zip::entry(zip, k) == v;
+        check("every file read back from the zip as written (deflated)", back && zip.size() < 1 + [&] { std::size_t n = 0; for (const auto& f : files) n += f.second.size(); return n; }());
+        // a master's story, a contents list's: not read
+        core::Doc s2;
+        core::load_sample(s2);
+        const auto order = L::epub_reading_order(s2);
+        bool none = true;
+        for (const auto& id : s2.ids_of<core::Frame>())
+            if (const auto* f = s2.as<core::Frame>(id); f && s2.as<core::Master>(f->owner) && !f->story.empty())
+                none = none && std::find(order.begin(), order.end(), f->story) == order.end();
+        for (const auto& id : s2.ids_of<core::GenList>())
+            if (const auto* g = s2.as<core::GenList>(id); g && g->kind == core::ListKind::Contents && !g->story.empty())
+                none = none && std::find(order.begin(), order.end(), g->story) == order.end();
+        check("the sample: a master's story and a contents list left out, the rest read", none && !order.empty(), std::to_string(order.size()));
+        L::EpubReport r2;
+        const auto f2 = L::epub_files(s2, {}, &r2);
+        bool formed2 = true;
+        for (const auto& [k, v] : f2)
+            if (k.ends_with(".xhtml") || k.ends_with(".opf")) formed2 = formed2 && core::xml::parse(v).has_value();
+        check("the sample's EPUB well formed", formed2 && !r2.chapters.empty(), std::to_string(r2.chapters.size()) + " chapters");
+        L::export_epub(s2, (std::filesystem::temp_directory_path() / "composix_selftest_sample.epub").string(), {});   // (for epubcheck by hand)
+    }
+    // -- s368: EPUB -- notes, links to anchors, tables, pictures, the cover --
+    {
+        std::cout << "--- s368 EPUB notes, links, tables, pictures ---\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 2);
+        core::Style h = *d.as<core::Style>(d.as<core::Story>("story.1")->paras[0].style);
+        h.name = "Chapter Title";
+        j.run("Styles", {"style.h"}, [&] { d.put("style.h", h); });
+        core::Settings set = d.settings();
+        set.run_head = "style.h";
+        j.run("Settings", {"doc"}, [&] { d.put("doc", set); });
+        core::Story st = *d.as<core::Story>("story.1");
+        const std::string body = st.paras[0].style;
+        st.paras.clear();
+        st.paras.push_back({"style.h", "One"});
+        core::Para a{body, std::string("Here") + core::kMarkAnchor + " a note" + core::kMarkNote + "."};
+        a.anchors = {"anc.1"};
+        a.notes = {core::Note{"The note's words.", {}}};
+        st.paras.push_back(a);
+        st.paras.push_back({"style.h", "Two"});
+        core::Para l{body, "Go back."};
+        core::Run lr{3, 7, ""};
+        lr.local.link = "#anc.1";
+        l.runs = {lr};
+        st.paras.push_back(l);
+        core::Para t{body, core::kMarkTable};
+        core::Table tb;
+        tb.header_rows = 1;
+        tb.rows.resize(2);
+        tb.rows[0].cells.resize(2);
+        tb.rows[0].cells[0].paras = {core::Para{"", "Wide"}};
+        tb.rows[0].cells[0].span_cols = 2;
+        tb.rows[1].cells.resize(2);
+        tb.rows[1].cells[0].paras = {core::Para{"", "a"}};
+        tb.rows[1].cells[1].paras = {core::Para{"", "b & c"}};
+        t.tables = {tb};
+        st.paras.push_back(t);
+        st.paras.push_back({body, "After the table."});
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        // a picture on the first page, below the text's first lines; a PNG of its own
+        const auto dir = std::filesystem::temp_directory_path() / "composix_selftest_epub";
+        std::filesystem::create_directories(dir);
+        const auto png = (dir / "oak.png").string();
+        {
+            auto* sf = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 8, 8);
+            cairo_surface_write_to_png(sf, png.c_str());
+            cairo_surface_destroy(sf);
+        }
+        const auto page = d.pages().front();
+        const auto tf = L::thread_frames(d, "story.1").front();
+        const auto* tfr = d.as<core::Frame>(tf);
+        core::Asset as;
+        as.name = "oak.png";
+        as.path = png;
+        as.px_w = as.px_h = 8;
+        core::Frame pf;
+        pf.kind = core::FrameKind::Image;
+        pf.owner = page;
+        pf.asset = "asset.oak";
+        pf.x = tfr->x;
+        pf.y = tfr->y + tfr->h - 40;
+        pf.w = tfr->w / 2;
+        pf.h = 30;
+        j.run("Picture", {"asset.oak", "frame.pic"}, [&] { d.put("asset.oak", as); d.put("frame.pic", pf); });
+        L::EpubReport rep;
+        L::EpubOptions o;
+        o.modified = "2026-10-26T00:00:00Z";
+        const auto files = L::epub_files(d, o, &rep);
+        std::map<std::string, std::string> by;
+        for (const auto& [k, v] : files) by[k] = v;
+        const auto& c1 = by["OEBPS/text/ch001.xhtml"];
+        const auto& c2 = by["OEBPS/text/ch002.xhtml"];
+        check("a noteref and its note at the chapter's end", c1.find("epub:type=\"noteref\" href=\"#fn1\"") != std::string::npos &&
+                                                             c1.find("<aside epub:type=\"footnote\" id=\"fn1\"") != std::string::npos &&
+                                                             c1.find("The note&#39;s words.") == std::string::npos && c1.find("The note's words.") != std::string::npos &&
+                                                             rep.notes_n == 1, c1);
+        check("an anchor where it is; a link to it from the next chapter", c1.find("<span id=\"a-anc-1\"></span>") != std::string::npos &&
+                                                                          c2.find("<a href=\"ch001.xhtml#a-anc-1\">back</a>") != std::string::npos, c2);
+        check("a table: header row, the wide cell spanned, words escaped", c2.find("<table class=\"tbl\">") != std::string::npos &&
+                                                                          c2.find("<thead>") != std::string::npos && c2.find("<th colspan=\"2\">") != std::string::npos &&
+                                                                          c2.find("b &amp; c") != std::string::npos && rep.tables == 1);
+        check("the picture below all the text: after its last paragraph, its file listed", rep.pictures == 1 &&
+              c2.find("After the table.</p>\n<figure class=\"pic\"><img src=\"../images/img001.png\"") != std::string::npos &&
+                                                                    by.count("OEBPS/images/img001.png") && by["OEBPS/content.opf"].find("images/img001.png\" media-type=\"image/png\"") != std::string::npos);
+        check("a small picture isn't the cover", rep.cover.empty());
+        bool formed = true;
+        for (const auto& [k, v] : files)
+            if (k.ends_with(".xhtml") || k.ends_with(".opf")) formed = formed && core::xml::parse(v).has_value();
+        check("every file well formed", formed);
+        // the same picture filling the first page: the cover
+        const auto* pg = d.as<core::Page>(page);
+        j.run("Big", {"frame.pic"}, [&] { core::Frame g = pf; g.x = 0; g.y = 0; g.w = pg->w; g.h = pg->h; d.put("frame.pic", g); });
+        L::EpubReport r2;
+        const auto f2 = L::epub_files(d, o, &r2);
+        std::map<std::string, std::string> b2;
+        for (const auto& [k, v] : f2) b2[k] = v;
+        check("a picture filling the first page: the cover (its own page first, not set again)", r2.cover == "asset.oak" &&
+              b2["OEBPS/content.opf"].find("properties=\"cover-image\"") != std::string::npos && b2.count("OEBPS/text/cover.xhtml") &&
+              b2["OEBPS/content.opf"].find("<itemref idref=\"cover\"/>\n<itemref idref=\"ch001\"/>") != std::string::npos && r2.pictures == 0);
+        L::export_epub(d, (dir / "s368.epub").string(), o);
+    }
+    // -- s370: a Folio project as a book --
+    {
+        std::cout << "--- s370 Folio import ---\n";
+        namespace F = core::folio;
+        const auto ps = F::paragraphs(
+            "<p><span style=\"text-align:justify\"><span data-folio-style=\"Body Text\">One &amp; <i>two</i> <b><i>three</i></b>.</span></span></p>\n"
+            "<p><span style=\"text-align:center\"><span data-folio-style=\"Centered\"><span style=\"font-family:'Adwaita Sans';font-size:11pt\">SIGN</span></span></span></p>\n"
+            "<p></p>\n<p>Don&#8217;t&nbsp;go</p>\n");
+        check("paragraphs: the lines between them aren't paragraphs", ps.size() == 4, std::to_string(ps.size()));
+        if (ps.size() == 4) {
+            check("words, entities decoded", ps[0].text == "One & two three." && ps[3].text == "Don’t go", ps[0].text);
+            check("Folio's style and alignment", ps[0].style == "Body Text" && ps[0].align == 3 && ps[1].style == "Centered" && ps[1].align == 1);
+            check("italic, bold-italic spans", ps[0].spans.size() == 2 && ps[0].spans[0].italic && !ps[0].spans[0].bold && ps[0].spans[1].italic &&
+                                                   ps[0].spans[1].bold && ps[0].text.substr(static_cast<std::size_t>(ps[0].spans[1].start),
+                                                                                           static_cast<std::size_t>(ps[0].spans[1].end - ps[0].spans[1].start)) == "three");
+            check("a font named in the markup", ps[1].family == "Adwaita Sans" && ps[1].size == 11);
+        }
+        // a project of its own: two chapters (one empty), scenes, a node not for export
+        const auto dir = std::filesystem::temp_directory_path() / "composix_selftest_folio" / "Test.folio";
+        std::filesystem::remove_all(dir.parent_path());
+        std::filesystem::create_directories(dir / "content");
+        const auto write = [&](const std::string& rel, const std::string& text) { std::ofstream(dir / rel, std::ios::binary) << text; };
+        write("content/s1.md", "<p><span data-folio-style=\"Body Text\">First scene, first words.</span></p>\n<p>And more.</p>\n");
+        write("content/s2.md", "<p>Second scene.</p>\n");
+        write("content/s3.md", "<p>Never seen.</p>\n");
+        write("project.json", R"({"project_title":"The Test","author":"Scott","manuscript":[
+            {"kind":"group","title":"Chapter 1: The Start","include_in_export":true,"children":[
+                {"kind":"scene","title":"S1","include_in_export":true,"content_ref":{"file":"content/s1.md"},"children":[]},
+                {"kind":"scene","title":"S2","include_in_export":true,"content_ref":{"file":"content/s2.md"},"children":[]},
+                {"kind":"scene","title":"S3","include_in_export":false,"content_ref":{"file":"content/s3.md"},"children":[]}]},
+            {"kind":"group","title":"Epilogue","include_in_export":true,"children":[]}]})");
+        F::Info info;
+        std::string err;
+        const auto book = F::read(dir.parent_path().string(), &info, &err);   // (the folder holding it)
+        check("read: found inside its folder", book.has_value(), err);
+        if (book) {
+            std::vector<std::string> st, tx;
+            for (const auto& p : book->body) { st.push_back(p.style); tx.push_back(p.text); }
+            std::string all;
+            for (std::size_t k = 0; k < st.size(); ++k) all += st[k] + "|" + tx[k] + "; ";
+            check("title page, chapter split into heading and subtitle, scenes with a break, the empty chapter's heading",
+                  st.size() == 9 && st[0] == "Title" && tx[0] == "The Test" && st[1] == "Author" && st[2] == "Heading 1" && tx[2] == "Chapter 1" &&
+                      st[3] == "Subtitle" && tx[3] == "The Start" && st[4] == "First Paragraph" && st[5] == "Body Text" && st[6] == "Scene Break" &&
+                      st[7] == "First Paragraph" && tx[7] == "Second scene." && st[8] == "Heading 1" && tx[8] == "Epilogue", all);
+            check("counted: chapters, scenes, the empty one, the one left out, words",
+                  info.chapters == 2 && info.scenes == 2 && info.empty_chapters == 1 && info.left_out == 1 && info.words == 8 && info.author == "Scott",
+                  std::to_string(info.words));
+            check("not for export: its words nowhere", all.find("Never seen") == std::string::npos);
+        }
+        core::Doc d;
+        L::OdtInfo oi;
+        check("imported: a document", L::import_folio(d, dir.string(), &oi, nullptr, {}, &err), err);
+        std::string h1, sub;
+        for (const auto& id : d.ids_of<core::Style>()) {
+            const auto* s = d.as<core::Style>(id);
+            if (s->name == "Heading 1") h1 = id;
+            if (s->name == "Subtitle") sub = id;
+        }
+        check("the chapter style and its subtitle are the running heads' (and EPUB's)", !h1.empty() && core::running_style(d, 0) == h1 &&
+                                                                                       core::running_style(d, 1) == sub);
+        check("a chapter starts a page; the body hyphenated", !h1.empty() && core::page_start(core::doc::start_of(d, [&] {
+            core::Para p; p.style = h1; return p; }())) && [&] {
+            for (const auto& id : d.ids_of<core::Style>()) if (d.as<core::Style>(id)->name == "Body Text") return d.as<core::Style>(id)->hyphenate;
+            return false; }());
+        check("not a Folio project: said", !F::read(std::filesystem::temp_directory_path().string() + "/no-such-folio", nullptr, &err) && !err.empty());
+    }
+    // -- s373: EPUB -- Heading 1 / 2 the contents (a Subtitle joins its chapter's entry), a cover from a file, the fonts carried --
+    {
+        std::cout << "--- s373 EPUB contents, cover file, fonts ---\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        long_doc(d, j, 1);
+        const std::string body = d.as<core::Story>("story.1")->paras[0].style;
+        core::Style h1 = *d.as<core::Style>(body), h2 = h1, sub = h1;
+        h1.name = "Heading 1";
+        h1.size = 20;
+        h2.name = "Heading 2";
+        h2.size = 15;
+        sub.name = "Subtitle";
+        sub.size = 14;
+        j.run("Styles", {"style.h1", "style.h2", "style.sub"}, [&] { d.put("style.h1", h1); d.put("style.h2", h2); d.put("style.sub", sub); });
+        core::Story st = *d.as<core::Story>("story.1");
+        st.paras.clear();
+        st.paras.push_back({"style.h1", "Chapter 1"});
+        st.paras.push_back({"style.sub", "The Start"});
+        st.paras.push_back({body, "Words."});
+        st.paras.push_back({"style.h2", "A Part"});
+        st.paras.push_back({body, "More words."});
+        st.paras.push_back({"style.h1", "Chapter 2"});
+        st.paras.push_back({body, "The end."});
+        j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
+        check("the running slots: Heading 1, then Subtitle over Heading 2", core::running_style(d, 0) == "style.h1" && core::running_style(d, 1) == "style.sub");
+        L::EpubOptions o;
+        o.modified = "2026-11-16T00:00:00Z";
+        o.embed_fonts = false;
+        L::EpubReport rep;
+        const auto files = L::epub_files(d, o, &rep);
+        std::map<std::string, std::string> by;
+        for (const auto& [k, v] : files) by[k] = v;
+        const auto& nav = by["OEBPS/nav.xhtml"];
+        check("the nav: the chapter and its subtitle one entry", nav.find(">Chapter 1: The Start</a>") != std::string::npos &&
+                                                                 nav.find(">The Start</a>") == std::string::npos, nav);
+        check("the nav: Heading 2 under its chapter (with a Subtitle style present)",
+              nav.find(">A Part</a>") != std::string::npos && nav.find(">A Part</a>") > nav.find("Chapter 1") &&
+                  nav.find(">A Part</a>") < nav.find("Chapter 2") && nav.find("<ol>", nav.find("Chapter 1")) < nav.find(">A Part</a>"), nav);
+        check("Heading 2 an h2 in the text", by["OEBPS/text/ch001.xhtml"].find("<h2 id=") != std::string::npos &&
+                                                 by["OEBPS/text/ch001.xhtml"].find(">A Part</h2>") != std::string::npos);
+        check("fonts off: none carried", rep.fonts.empty() && by["OEBPS/style.css"].find("@font-face") == std::string::npos);
+        // a cover from a file on disk
+        const auto png = std::filesystem::temp_directory_path() / "composix_selftest_cover.png";
+        {
+            cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 6, 9);
+            cairo_surface_write_to_png(s, png.string().c_str());
+            cairo_surface_destroy(s);
+        }
+        o.cover_file = png.string();
+        L::EpubReport r2;
+        const auto f2 = L::epub_files(d, o, &r2);
+        std::map<std::string, std::string> b2;
+        for (const auto& [k, v] : f2) b2[k] = v;
+        check("a cover file: the cover, its picture in the book, marked cover-image",
+              r2.cover == L::kCoverFile && b2.count("OEBPS/text/cover.xhtml") && b2.count("OEBPS/images/img001.png") &&
+                  b2["OEBPS/content.opf"].find("properties=\"cover-image\"") != std::string::npos, r2.cover);
+        o.cover_file = (std::filesystem::temp_directory_path() / "composix-no-such-cover.png").string();
+        L::EpubReport r3;
+        L::epub_files(d, o, &r3);
+        check("a cover file that can't be read: no cover, said", r3.cover.empty() && !r3.notes.empty());
+        o.cover_file.clear();
+        // fonts: a generic family carries nothing; a font this computer has (a .ttf / .otf that allows it) goes in
+        L::EpubReport r4;
+        o.embed_fonts = true;
+        core::Style gen = *d.as<core::Style>(body);
+        gen.family = "Serif";
+        j.run("Generic", {body}, [&] { d.put(body, gen); });
+        h1.family = h2.family = sub.family = "Sans";
+        j.run("Generic", {"style.h1", "style.h2", "style.sub"}, [&] { d.put("style.h1", h1); d.put("style.h2", h2); d.put("style.sub", sub); });
+        L::epub_files(d, o, &r4);
+        check("generic families: no fonts carried", r4.fonts.empty() && r4.font_bytes == 0);
+        std::string fam;   // a family to carry: the first a ttf / otf here has
+        if (FcInit())
+            if (FcPattern* pat = FcPatternCreate()) {
+                FcObjectSet* os = FcObjectSetBuild(FC_FAMILY, FC_FILE, FC_STYLE, nullptr);
+                if (FcFontSet* fs = FcFontList(nullptr, pat, os)) {
+                    for (int i = 0; i < fs->nfont && fam.empty(); ++i) {
+                        FcChar8 *f = nullptr, *fl = nullptr;
+                        if (FcPatternGetString(fs->fonts[i], FC_FAMILY, 0, &f) != FcResultMatch ||
+                            FcPatternGetString(fs->fonts[i], FC_FILE, 0, &fl) != FcResultMatch) continue;
+                        const std::string file = reinterpret_cast<const char*>(fl);
+                        if (file.ends_with(".ttf") || file.ends_with(".otf")) {
+                            const std::string cand = reinterpret_cast<const char*>(f);
+                            gen.family = cand;
+                            j.run("Font", {body}, [&] { d.put(body, gen); });
+                            L::EpubReport r5;
+                            const auto f5 = L::epub_files(d, o, &r5);
+                            if (r5.fonts.empty()) continue;   // (not allowed, or no regular face: try another)
+                            fam = cand;
+                            std::map<std::string, std::string> b5;
+                            for (const auto& [k, v] : f5) b5[k] = v;
+                            bool listed = true;
+                            for (const auto& [k, v] : f5)
+                                if (k.starts_with("OEBPS/fonts/") && b5["OEBPS/content.opf"].find(k.substr(6)) == std::string::npos) listed = false;
+                            check("a font here (" + fam + "): carried, its file in the book and the manifest, @font-face first in the CSS",
+                                  r5.fonts.size() == 1 && r5.fonts[0] == fam && r5.font_bytes > 0 && listed &&
+                                      b5["OEBPS/style.css"].rfind("@font-face{font-family:\"", 0) == 0 &&
+                                      b5["OEBPS/style.css"].find("src:url(\"fonts/font001.") != std::string::npos,
+                                  b5["OEBPS/style.css"].substr(0, 300));
+                            std::string e;
+                            bool formed = true;
+                            for (const auto& [k, v] : f5)
+                                if ((k.ends_with(".xhtml") || k.ends_with(".opf")) && !core::xml::parse(v, &e)) formed = false;
+                            check("with fonts: every XHTML and the OPF well formed", formed, e);
+                        }
+                    }
+                    FcFontSetDestroy(fs);
+                }
+                FcObjectSetDestroy(os);
+                FcPatternDestroy(pat);
+            }
+        if (fam.empty()) std::cout << "  SKIP  a font carried (no embeddable .ttf / .otf on this computer)\n";
+        gen.family = "No Such Family Composix";
+        j.run("Font", {body}, [&] { d.put(body, gen); });
+        L::EpubReport r6;
+        L::epub_files(d, o, &r6);
+        bool said = false;
+        for (const auto& n : r6.notes) said = said || n.find("No Such Family Composix") != std::string::npos;
+        check("a font not on this computer: not carried, said", r6.fonts.empty() && said);
+    }
+    // -- s374: a style's contents level (an ODT's outline level), drop caps in the EPUB --
+    {
+        std::cout << "--- s374 contents levels, drop caps ---\n";
+        // the ODT: a custom chapter style with an outline level, a part style set at level 2 by its text:h only
+        const std::string ns = R"( xmlns:office="o" xmlns:style="s" xmlns:text="t" xmlns:fo="f")";
+        const std::string styles = "<office:document-styles" + ns + R"(><office:styles>
+ <style:default-style style:family="paragraph"><style:text-properties fo:font-size="11pt"/></style:default-style>
+ <style:style style:name="Standard" style:family="paragraph"/>
+ <style:style style:name="Chapter_20_Title" style:display-name="Chapter Title" style:family="paragraph" style:default-outline-level="1"><style:text-properties fo:font-size="20pt"/></style:style>
+ <style:style style:name="Scene" style:family="paragraph"><style:text-properties fo:font-size="14pt"/></style:style>
+ <style:style style:name="NOTE" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style>
+</office:styles></office:document-styles>)";
+        std::string body = R"(<text:h text:style-name="Chapter_20_Title" text:outline-level="1">One</text:h>)"
+                           R"(<text:p text:style-name="Standard">Words.</text:p>)"
+                           R"(<text:h text:style-name="Scene" text:outline-level="2">A scene</text:h>)"
+                           R"(<text:p text:style-name="NOTE">A note.</text:p>)"
+                           R"(<text:h text:style-name="Chapter_20_Title" text:outline-level="1">Two</text:h>)"
+                           R"(<text:p text:style-name="Standard">More.</text:p>)";
+        const std::string content = "<office:document-content" + ns + "><office:body><office:text>" + body + "</office:text></office:body></office:document-content>";
+        const auto odt = core::zip::make_stored({{"mimetype", "application/vnd.oasis.opendocument.text"}, {"content.xml", content}, {"styles.xml", styles}});
+        std::string err;
+        const auto book = core::odt::read(odt, &err);
+        core::Doc d;
+        const bool ok = book && L::import_odt(d, *book, nullptr, {}, &err);
+        check("import: made", ok, err);
+        std::map<std::string, std::string> by_name;
+        for (const auto& id : d.ids_of<core::Style>()) by_name[d.as<core::Style>(id)->name] = id;
+        const auto level = [&](const char* n) { const auto it = by_name.find(n); return it == by_name.end() ? -1 : d.as<core::Style>(it->second)->contents; };
+        check("the outline level carried: Chapter Title 1 (its own), Scene 2 (its heading's), NOTE none",
+              level("Chapter Title") == 1 && level("Scene") == 2 && level("NOTE") == 0,
+              std::to_string(level("Chapter Title")) + " " + std::to_string(level("Scene")) + " " + std::to_string(level("NOTE")));
+        {   // saved and read back
+            core::Doc back;
+            check("the contents level saved and read back", core::from_json(back, core::to_json(d)) && [&] {
+                for (const auto& id : back.ids_of<core::Style>())
+                    if (back.as<core::Style>(id)->name == "Chapter Title") return back.as<core::Style>(id)->contents == 1;
+                return false; }());
+        }
+        if (ok) {
+            L::EpubOptions o;
+            o.modified = "2026-11-16T00:00:00Z";
+            o.embed_fonts = false;
+            L::EpubReport rep;
+            const auto files = L::epub_files(d, o, &rep);
+            std::map<std::string, std::string> by;
+            for (const auto& [k, v] : files) by[k] = v;
+            const auto& nav = by["OEBPS/nav.xhtml"];
+            check("the EPUB: two chapters at Chapter Title (no Heading 1 in the document)", rep.chapters.size() == 2 && rep.chapters[0].title == "One" &&
+                                                                                          rep.chapters[1].title == "Two", std::to_string(rep.chapters.size()));
+            check("the nav: One, its scene under it, Two", nav.find(">One</a>") != std::string::npos && nav.find(">A scene</a>") > nav.find(">One</a>") &&
+                                                         nav.find(">Two</a>") > nav.find(">A scene</a>") &&
+                                                         nav.find("<ol>", nav.find(">One</a>")) < nav.find(">A scene</a>"), nav);
+            check("Chapter Title an h1, Scene an h2, NOTE a centred paragraph of its class",
+                  by["OEBPS/text/ch001.xhtml"].find(">One</h1>") != std::string::npos && by["OEBPS/text/ch001.xhtml"].find(">A scene</h2>") != std::string::npos &&
+                      by["OEBPS/text/ch001.xhtml"].find("<p class=\"p-" + slug_of(by_name["NOTE"])) != std::string::npos &&
+                      by["OEBPS/style.css"].find(".p-" + slug_of(by_name["NOTE"]) + "{") != std::string::npos &&
+                      by["OEBPS/style.css"].find("text-align:center", by["OEBPS/style.css"].find(".p-" + slug_of(by_name["NOTE"]) + "{")) != std::string::npos,
+                  by["OEBPS/text/ch001.xhtml"].substr(0, 900));
+            // a level set in the Styles panel: NOTE at level 3 -> an h3 under the scene; "Not in contents" takes it out again
+            core::DocJournal j{d};
+            d.set_door([&j] { return j.open(); });
+            core::Style ns2 = *d.as<core::Style>(by_name["NOTE"]);
+            core::doc::style_edit(d, ns2, "contents", "3");
+            j.run("Contents level", {by_name["NOTE"]}, [&] { d.put(by_name["NOTE"], ns2); });
+            L::EpubReport r2;
+            std::map<std::string, std::string> b2;
+            for (const auto& [k, v] : L::epub_files(d, o, &r2)) b2[k] = v;
+            check("a level set in the style: NOTE an h3 in the nav", b2["OEBPS/text/ch001.xhtml"].find(">A note.</h3>") != std::string::npos &&
+                                                                     b2["OEBPS/nav.xhtml"].find(">A note.</a>") != std::string::npos);
+            j.undo();
+            check("undone: NOTE out of the contents again", d.as<core::Style>(by_name["NOTE"])->contents == 0);
+            // a drop cap: three lines, one letter
+            core::Style st = *d.as<core::Style>(by_name["Standard"]);
+            st.drop_lines = 3;
+            st.drop_chars = 1;
+            j.run("Drop cap", {by_name["Standard"]}, [&] { d.put(by_name["Standard"], st); });
+            L::EpubReport r3;
+            std::map<std::string, std::string> b3;
+            for (const auto& [k, v] : L::epub_files(d, o, &r3)) b3[k] = v;
+            const std::string cls = ".p-" + slug_of(by_name["Standard"]);
+            check("a drop cap: the first letter its span, floated by the style's CSS",
+                  b3["OEBPS/text/ch001.xhtml"].find("<span class=\"dropcap\">W</span>ords.") != std::string::npos &&
+                      b3["OEBPS/style.css"].find(cls + " .dropcap{float:left;font-size:") != std::string::npos &&
+                      b3["OEBPS/style.css"].find("initial-letter") == std::string::npos,   // s374e: not drawn by WebKitGTK
+                  b3["OEBPS/style.css"]);
+            bool formed = true;
+            std::string e;
+            for (const auto& [k, v] : b3)
+                if ((k.ends_with(".xhtml") || k.ends_with(".opf")) && !core::xml::parse(v, &e)) formed = false;
+            check("with drop caps: every XHTML well formed", formed, e);
+            st.drop_chars = 3;
+            j.run("Drop letters", {by_name["Standard"]}, [&] { d.put(by_name["Standard"], st); });
+            L::EpubReport r4;
+            std::map<std::string, std::string> b4;
+            for (const auto& [k, v] : L::epub_files(d, o, &r4)) b4[k] = v;
+            check("three drop letters; a two-letter paragraph all drop cap", b4["OEBPS/text/ch001.xhtml"].find("<span class=\"dropcap\">Wor</span>ds.") != std::string::npos &&
+                                                                              b4["OEBPS/text/ch002.xhtml"].find("<span class=\"dropcap\">Mor</span>e.") != std::string::npos,
+                  b4["OEBPS/text/ch002.xhtml"]);
+        }
+    }
+    // -- s374b: an ODT's drop caps -- on a named style, on a paragraph's own look, a word's --
+    {
+        std::cout << "--- s374b ODT drop caps ---\n";
+        const std::string ns = R"( xmlns:office="o" xmlns:style="s" xmlns:text="t" xmlns:fo="f")";
+        const std::string styles = "<office:document-styles" + ns + R"(><office:styles>
+ <style:default-style style:family="paragraph"><style:text-properties fo:font-size="11pt"/></style:default-style>
+ <style:style style:name="Standard" style:family="paragraph"/>
+ <style:style style:name="First_20_paragraph" style:display-name="First paragraph" style:family="paragraph"/>
+ <style:style style:name="Opening" style:family="paragraph"><style:paragraph-properties><style:drop-cap style:lines="3" style:length="1" style:distance="0.05in"/></style:paragraph-properties></style:style>
+</office:styles></office:document-styles>)";
+        const std::string autos = R"(<office:automatic-styles>
+ <style:style style:name="P1" style:family="paragraph" style:parent-style-name="First_20_paragraph"><style:paragraph-properties><style:drop-cap style:lines="2" style:length="1"/></style:paragraph-properties></style:style>
+ <style:style style:name="P2" style:family="paragraph" style:parent-style-name="First_20_paragraph"><style:paragraph-properties><style:drop-cap style:lines="4" style:length="word"/></style:paragraph-properties></style:style>
+</office:automatic-styles>)";
+        const std::string body = R"(<text:p text:style-name="Opening">It began.</text:p>)"
+                                 R"(<text:p text:style-name="P1">Once upon a time.</text:p>)"
+                                 R"(<text:p text:style-name="P2">Nobody knew.</text:p>)"
+                                 R"(<text:p text:style-name="First_20_paragraph">Plain.</text:p>)";
+        const std::string content = "<office:document-content" + ns + ">" + autos + "<office:body><office:text>" + body +
+                                    "</office:text></office:body></office:document-content>";
+        const auto odt = core::zip::make_stored({{"mimetype", "application/vnd.oasis.opendocument.text"}, {"content.xml", content}, {"styles.xml", styles}});
+        std::string err;
+        const auto book = core::odt::read(odt, &err);
+        core::Doc d;
+        const bool ok = book && L::import_odt(d, *book, nullptr, {}, &err);
+        check("import: made", ok, err);
+        if (ok) {
+            std::vector<const core::Style*> ps;
+            std::string story;
+            for (const auto& id : d.ids_of<core::Story>()) if (story.empty()) story = id;
+            for (const auto& p : d.as<core::Story>(story)->paras) ps.push_back(d.as<core::Style>(p.style));
+            const auto dc = [&](std::size_t k) { return k < ps.size() && ps[k] ? std::to_string(ps[k]->drop_lines) + "/" + std::to_string(ps[k]->drop_chars) : std::string("?"); };
+            check("a named style's drop cap: 3 lines, 1 letter", dc(0) == "3/1", dc(0));
+            check("its gap: style:distance 0.05in = 3.6 pt; none given: automatic", ps[0] && std::abs(ps[0]->drop_gap - 3.6) < 0.01 && ps[1] && ps[1]->drop_gap < 0,
+                  ps[0] ? std::to_string(ps[0]->drop_gap) : "?");
+            check("the gap in the flow: the text 3.6 pt after the cap", [&] {
+                const auto fl = L::flow_story(d, story);
+                double capr = -1, textx = -1;
+                for (const auto& ft : fl.frames)
+                    for (const auto& l : ft.lines)
+                        if (l.para == 0 && l.start == 0) capr = l.x + l.w;
+                        else if (l.para == 0 && capr >= 0 && textx < 0) textx = l.x;
+                return capr >= 0 && textx >= 0 && std::abs(textx - capr - 3.6) < 0.01; }());
+            check("a paragraph's own drop cap (an automatic style): its words in a drop-cap style of First paragraph",
+                  dc(1) == "2/1" && ps[1] && ps[1]->name.rfind("First paragraph", 0) == 0, dc(1));
+            check("a word's drop cap: the first word's letters (Nobody: 6)", dc(2) == "4/6", dc(2));
+            check("the plain one: no drop cap, First paragraph itself", dc(3).rfind("0/", 0) == 0 && ps[3] && ps[3]->name == "First paragraph", dc(3));
+            check("the drop cap kept on save and read back", [&] {
+                core::Doc back;
+                if (!core::from_json(back, core::to_json(d))) return false;
+                const auto& p0 = back.as<core::Story>(story)->paras;
+                return p0.size() >= 2 && back.as<core::Style>(p0[1].style)->drop_lines == 2; }());
+        }
     }
 }
 }  // namespace cxtest

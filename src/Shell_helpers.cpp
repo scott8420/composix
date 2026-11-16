@@ -51,7 +51,7 @@ void Shell::rebuild_recents_menu() {  // helper: repaint the submenu
     // appended so they're distinguishable (Curvz's disambiguation).
     std::vector<std::string> names(m_recents.size());
     for (std::size_t i = 0; i < m_recents.size(); ++i)
-        names[i] = std::filesystem::path(m_recents[i]).filename().string();
+        names[i] = core::project_name(m_recents[i]);   // s372: without .composix
     for (std::size_t i = 0; i < names.size(); ++i)
         for (std::size_t j = i + 1; j < names.size(); ++j)
             if (names[i] == names[j]) {
@@ -395,7 +395,7 @@ bool Shell::open_project(const std::string& dir) {  // helper
     auto held = std::make_shared<Held>();
     held->doc = std::move(fresh);
     const auto* st = held->doc.as<core::Settings>("doc");
-    busy_thread("Opening \u201c" + (st && !st->title.empty() ? st->title : std::filesystem::path(dir).filename().string()) + "\u201d",
+    busy_thread("Opening \u201c" + (st && !st->title.empty() ? st->title : core::project_name(dir)) + "\u201d",
                 "Laying out " + std::to_string(pages) + " pages\u2026",
                 [held, pages](const Report& report) {
                     layout::flow_all(held->doc, held->flows, [&](int done, int total) {
@@ -553,6 +553,11 @@ std::vector<const core::Item*> Shell::resolve(const std::vector<std::string>& id
 void Shell::update_undo_ui() {  // helper
     if (m_act_undo) m_act_undo->set_enabled(m_journal.can_undo());
     if (m_act_redo) m_act_redo->set_enabled(m_journal.can_redo());
+    if (auto a = std::dynamic_pointer_cast<Gio::SimpleAction>(lookup_action("fit-live"))) {   // s362: the document's setting
+        bool on = false;
+        a->get_state(on);
+        if (on != m_doc.settings().fit_live) a->change_state(m_doc.settings().fit_live);
+    }
     const std::string u = m_journal.undo_label(), r = m_journal.redo_label();
     if (m_edit_menu) {
         m_edit_menu->remove_all();
