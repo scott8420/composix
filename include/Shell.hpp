@@ -27,6 +27,7 @@
 #include <gtkmm/menubutton.h>
 #include "layout/Preflight.hpp"
 #include "layout/Composition.hpp"   // s362: fit as you work
+#include "layout/Export.hpp"        // s377: ImageOptions
 #include <gtkmm/togglebutton.h>
 #include <gtkmm/button.h>
 #include <gtkmm/drawingarea.h>
@@ -153,6 +154,7 @@ private:
     void turn_selection(const std::string& how, const std::vector<std::string>& ids);
     void on_canvas_context(const views::Canvas::ContextHit& h);   // category: handler: s074 -- the canvas's right-click menu
     void bind_path_actions();                    // category: bindings: s214 -- Pathfinder, Offset Path, Outline Stroke (Shell_paths.cpp)
+    void bind_guide_actions();                   // category: bindings: s375 -- the Guides manager (Shell_guides.cpp)
     void on_offset_path();                       // category: handler: s215 -- the Offset Path window
     void bind_context_actions();                 // category: bindings: s074 -- what that menu runs     // category: handler: s070 -- the canvas's picked frames, up / down the stack
     void on_go_forward();                        // category: handler: s068 -- Alt+Right / Forward: back into what Back left
@@ -214,6 +216,11 @@ private:
     bool layer_edit(const std::string& key, const std::string& choice, const std::vector<std::string>& ids);   // category: handler: s308
     void on_hyperlink();                            // category: handler: s304 -- Type > Hyperlink... (Ctrl+K)
     void on_step_repeat();                          // category: handler: s284 -- Edit > Step and Repeat
+    void layer_objects_sync();                       // category: helper: s376 -- the Layers card's objects (pages on show)
+    void on_object_pick(const std::string& id, bool ctrl, bool shift);   // category: handler: s376 -- an object clicked in the Layers card
+    void on_export_image();                          // category: handler: s377 -- File > Export Image (PNG / JPEG)
+    void export_image_now(const std::string& path, const layout::ImageOptions& opt);   // category: helper: s377 -- written (a worker past two pages)
+    void on_guides(const std::string& owner, const std::string& focus);   // category: handler: s375 -- the Guides manager (a guide right-clicked; page menu > Guides...)
     void after_frames_changed(const std::vector<std::string>& pick);   // category: helper: s299 -- the canvas redrawn, `pick` picked                        // category: handler: s282 -- Edit > Duplicate
     void on_go_to_page();                           // category: handler: s277 -- Ctrl+J: the head's Go to Page field
     void on_goto_typed(const std::string& t);       // category: handler: s277 -- a folio / +N / master typed there
@@ -454,6 +461,8 @@ private:
     void export_epub_to(const std::string& path, const std::string& title, const std::string& author, const std::string& cover, bool fonts = true);   // category: helper: write + report
     std::unique_ptr<Gtk::Window>     m_offset;   // s215: Offset Path
     std::unique_ptr<Gtk::Window>     m_step;     // s284: Step and Repeat
+    std::unique_ptr<Gtk::Window>     m_guides_win;   // s375: the Guides manager
+    std::unique_ptr<Gtk::Window>     m_img_win;      // s377: Export Image
     std::function<void()>            m_export_sync;   // s086: the sheet's live state and summary card
     // s058: the swatch editor -- the swatch being made / changed, its sheet's widgets.
     // s064: the start screen's recent-project cards and their folders.

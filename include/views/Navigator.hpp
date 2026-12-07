@@ -96,6 +96,12 @@ public:
     // s308: a Layers row's eye / padlock / printer pressed -- (layer, "lvis" /
     // "llock" / "lprint", "1" / "0"), as the inspector's rows send them.
     sigc::signal<void(const std::string&, const std::string&, const std::string&)>& signal_layer_toggle() { return m_layer_sig; }
+    // s376 (Scott): each layer's objects on the pages on show, under its row
+    // -- top first, a group's frames under it. `id` a frame (or "group:<id>"),
+    // `depth` its nesting, `picked` on the canvas. A click: (id, Ctrl?, Shift?).
+    struct ObjRow { std::string id, title; int depth = 0; bool picked = false; bool operator==(const ObjRow&) const = default; };
+    void set_layer_objects(std::map<std::string, std::vector<ObjRow>> by_layer);
+    sigc::signal<void(const std::string&, bool, bool)>& signal_object_pick() { return m_obj_sig; }
     sigc::signal<void()>&            signal_open_changed() { return m_open_sig; }
 
     // s031: how the pages group into spreads. Empty groups: one page each.
@@ -137,6 +143,8 @@ private:
         std::map<std::string, std::pair<Gtk::DrawingArea*, std::shared_ptr<core::Thumb>>> table_specs;   // s345: Styles -- table / cell styles' pictures: Layers -- each one's colour
         std::vector<std::pair<Gtk::Widget*, WrapBox*>> chip_heads;   // s298: Colors -- a group's heading, its row
         std::map<std::string, std::array<Gtk::ToggleButton*, 3>> layer_btns;   // s308: Layers -- eye, padlock, printer
+        std::map<std::string, Gtk::Box*>    obj_boxes;   // s376: Layers -- each one's objects
+        std::map<std::string, Gtk::Button*> obj_arrows;  //   ... and its open / close
     };
 
     Card*       card(core::Segment s);
@@ -193,6 +201,10 @@ private:
     sigc::signal<void(const std::string&, const std::string&, bool)> m_layer_move_sig;   // s341
     sigc::signal<void(const Pick&, double, double)> m_ctx_sig;
     sigc::signal<void(const std::string&, const std::string&, const std::string&)> m_layer_sig;   // s308
+    sigc::signal<void(const std::string&, bool, bool)> m_obj_sig;   // s376
+    std::map<std::string, std::vector<ObjRow>> m_layer_objs;           // s376
+    std::set<std::string> m_objs_closed;                               // s376: layers whose objects are folded away
+    void apply_layer_objects();
     void        layer_toggles(Card& c, const core::Item& it, Gtk::Box& row);                          // s308
     void        layer_row_drag(Gtk::ListBoxRow& row, const std::string& id);                        // s341
     void        set_layer_toggles(Card& c, const core::Item& it);

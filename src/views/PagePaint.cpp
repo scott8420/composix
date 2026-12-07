@@ -1,6 +1,7 @@
 #include <functional>
 #include "views/PagePaint.hpp"
 #include "views/Images.hpp"
+#include "layout/Effects.hpp"
 
 #include <plate/plate.hpp>
 
@@ -137,16 +138,49 @@ void paint_frame_body(const Cairo::RefPtr<Cairo::Context>& cr, const CanvasLook&
 // through its turn, about its centre on screen.
 void paint_frame(const Cairo::RefPtr<Cairo::Context>& cr, const CanvasLook& P, const core::Frame& f, double ox, double oy,
                  bool from_master, const std::string& id, const std::string& on_page) {
-    if (!core::turned(f)) { paint_frame_body(cr, P, f, ox, oy, from_master, id, on_page); return; }
     const auto m = core::frame_xf(f);
     double sx, sy;   // the frame's centre on screen; the turn's linear part is the same at any zoom
     const Rect sc = P.to_screen(Rect{ox + f.x + f.w / 2, oy + f.y + f.h / 2, 0, 0});
     sx = sc.x;
     sy = sc.y;
-    cr->save();
-    cr->transform(Cairo::Matrix(m.xx, m.yx, m.xy, m.yy, sx - (m.xx * sx + m.xy * sy), sy - (m.yx * sx + m.yy * sy)));
-    paint_frame_body(cr, P, f, ox, oy, from_master, id, on_page);
-    cr->restore();
+    const auto turn = [&](const Cairo::RefPtr<Cairo::Context>& c) {
+        c->transform(Cairo::Matrix(m.xx, m.yx, m.xy, m.yy, sx - (m.xx * sx + m.xy * sy), sy - (m.yx * sx + m.yy * sy)));
+    };
+    const auto plain = [&](const Cairo::RefPtr<Cairo::Context>& c) {
+        if (!core::turned(f)) { paint_frame_body(c, P, f, ox, oy, from_master, id, on_page); return; }
+        c->save();
+        turn(c);
+        paint_frame_body(c, P, f, ox, oy, from_master, id, on_page);
+        c->restore();
+    };
+    if (!f.fx.any()) { plain(cr); return; }
+    // s375: through its effects -- a picture of the frame at the zoom, its shadow under it.
+    const double s = P.s;
+    const double grow = ((P.doc.as<core::Swatch>(f.stroke) ? (f.end_a || f.end_b ? f.stroke_w * 4.5 + 2 : f.stroke_w / 2) : 0) + 0.5) * s;
+    const core::Rect fb = core::frame_bounds(f);
+    Rect b = P.to_screen(Rect{ox + fb.x, oy + fb.y, fb.w, fb.h});
+    b = Rect{b.x - grow, b.y - grow, b.w + 2 * grow, b.h + 2 * grow};
+    const Rect r = P.to_screen(Rect{ox + f.x, oy + f.y, f.w, f.h});
+    const auto shape = [&](cairo_t* c) {
+        auto cc = Cairo::make_refptr_for_instance<Cairo::Context>(new Cairo::Context(c, false));
+        cc->save();
+        if (core::turned(f)) turn(cc);
+        if (!core::doc::has_outline(f) && f.radius <= 0) cc->rectangle(r.x, r.y, r.w, r.h);
+        else {
+            cc->begin_new_path();
+            const auto X = [&](double v) { return r.x + (v - f.x) * s; };
+            const auto Y = [&](double v) { return r.y + (v - f.y) * s; };
+            for (const auto& o : core::doc::outline_ops(f)) {
+                if (o.op == 'M') cc->move_to(X(o.v[0]), Y(o.v[1]));
+                else if (o.op == 'L') cc->line_to(X(o.v[0]), Y(o.v[1]));
+                else if (o.op == 'C') cc->curve_to(X(o.v[0]), Y(o.v[1]), X(o.v[2]), Y(o.v[3]), X(o.v[4]), Y(o.v[5]));
+                else cc->close_path();
+            }
+        }
+        cc->restore();
+    };
+    layout::with_effects(cr->cobj(), P.doc, f.fx, s, b,
+                         [&](cairo_t* c) { plain(Cairo::make_refptr_for_instance<Cairo::Context>(new Cairo::Context(c, false))); }, shape);
 }
 
 void paint_frame_body(const Cairo::RefPtr<Cairo::Context>& cr, const CanvasLook& P, const core::Frame& f, double ox, double oy,
@@ -502,6 +536,11 @@ PixBox canvas_page_box(const core::Doc& d, const core::Placed& p, const CanvasPa
         Rect fr{p.r.x + f->x + core::across_dx(d, *f, sd), p.r.y + f->y, f->w, f->h};
         if (f->across && sd == core::Side::Left)  fr.w = std::max(0.0, std::min(fr.r(), p.r.r()) - fr.x);   // cut at the spine
         if (f->across && sd == core::Side::Right) { const double r = fr.r(); fr.x = std::max(fr.x, p.r.x); fr.w = std::max(0.0, r - fr.x); }
+        if (f->fx.any()) {   // s375: its shadow / blur reach past it (turned: its bounding box)
+            const core::Rect fb = core::frame_bounds(*f);
+            const double r = layout::effects_reach(f->fx);
+            fr = fr.unite(Rect{p.r.x + fb.x + core::across_dx(d, *f, sd) - r, p.r.y + fb.y - r, fb.w + 2 * r, fb.h + 2 * r});
+        }
         b = b.unite(fr);
         stroke = std::max(stroke, f->stroke_w);
         if (f->end_a || f->end_b) stroke = std::max(stroke, f->stroke_w * 4 + 2);   // s204: an arrow is wider than its line

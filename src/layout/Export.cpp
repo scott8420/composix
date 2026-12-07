@@ -1,4 +1,5 @@
 #include "layout/Export.hpp"
+#include "layout/Effects.hpp"
 #include "core/Spell.hpp"
 #include "layout/Flow.hpp"
 #include "layout/Preflight.hpp"
@@ -125,6 +126,7 @@ bool draw_frames(cairo_t* cr, const core::Doc& d, const core::Doc::Id& owner, Fl
     for (const auto& fid : d.frames_on(owner)) {
         if (owner != on_page && !core::master_item_on(d, fid, on_page)) continue;   // s025
         if (!core::doc::frame_prints(d, *d.as<core::Frame>(fid))) continue;   // s305: its layer hidden or not printing
+        if (!how.only.empty() && fid != how.only) continue;   // s375
         // s155: a copy -- an item across the spine sits shifted on a right
         // page, and each page shows only its side of the spine.
         core::Frame f = *d.as<core::Frame>(fid);
@@ -138,90 +140,121 @@ bool draw_frames(cairo_t* cr, const core::Doc& d, const core::Doc::Id& owner, Fl
             else                        cairo_rectangle(cr, 0, -1e5, 1e5, 2e5);
             cairo_clip(cr);
         }
-        // s228: turned -- everything it draws, through its turn.
-        const bool turn = core::turned(f);
-        if (turn) {
-            const auto m = core::frame_xf(f);
-            cairo_matrix_t cm;
-            cairo_matrix_init(&cm, m.xx, m.yx, m.xy, m.yy, m.x0, m.y0);
-            cairo_save(cr);
-            cairo_transform(cr, &cm);
-        }
-        // s021: the swatch at its tint; the frame's opacity on each part.
-        const double op = std::clamp(f.opacity, 0.0, 1.0);
-        const auto paint = [&](const std::string& sw, double tint) {
-            const auto* s = d.as<core::Swatch>(sw);
-            if (!s) return false;
-            const auto c = core::tint_rgb(core::doc::screen_rgb(*s), tint);
-            cairo_set_source_rgba(cr, ((c >> 16) & 0xff) / 255.0, ((c >> 8) & 0xff) / 255.0, (c & 0xff) / 255.0, op);
-            return true;
-        };
-        // s197: the frame's outline -- its box, or a shape's oval / path.
-        const auto outline = [&] {
-            if (!core::doc::has_outline(f) && f.radius <= 0) { cairo_rectangle(cr, f.x, f.y, f.w, f.h); return; }   // s205: or rounded
-            cairo_new_path(cr);
-            for (const auto& o : core::doc::outline_ops(f)) {
-                if (o.op == 'M') cairo_move_to(cr, o.v[0], o.v[1]);
-                else if (o.op == 'L') cairo_line_to(cr, o.v[0], o.v[1]);
-                else if (o.op == 'C') cairo_curve_to(cr, o.v[0], o.v[1], o.v[2], o.v[3], o.v[4], o.v[5]);
-                else cairo_close_path(cr);
+        // s375: the frame through its effects (shadow, feather, blur) -- drawn
+        // into a picture of itself there; none: straight onto the page.
+        const auto body = [&](cairo_t* cr) {
+            // s228: turned -- everything it draws, through its turn.
+            const bool turn = core::turned(f);
+            if (turn) {
+                const auto m = core::frame_xf(f);
+                cairo_matrix_t cm;
+                cairo_matrix_init(&cm, m.xx, m.yx, m.xy, m.yy, m.x0, m.y0);
+                cairo_save(cr);
+                cairo_transform(cr, &cm);
             }
-        };
-        if (paint(f.fill, f.fill_tint)) {   // s016
-            outline();
-            cairo_set_fill_rule(cr, f.subs.empty() ? CAIRO_FILL_RULE_WINDING : CAIRO_FILL_RULE_EVEN_ODD);   // s211: holes
-            cairo_fill(cr);
-            cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
-        }
-        if (op < 1) cairo_push_group(cr);
-        switch (f.kind) {
-        case core::FrameKind::Text:
-            if (f.story.empty()) break;
-            cairo_save(cr);
-            cairo_translate(cr, f.x, f.y);
-            // s023: markers filled in -- a master's for the page it's drawn on.
-            if (const auto& rs = flows.resolved(d, f.story, d.as<core::Master>(owner) ? on_page : std::string{}); rs.any)
-                draw_frame_text(cr, d, f.story, rs.flow, fid, 0, 0, 0.0, &rs.text);
-            else
-                draw_frame_text(cr, d, f.story, flows.get(d, f.story), fid, 0, 0, 0.0);
-            cairo_restore(cr);
-            break;
-        case core::FrameKind::Image:
-            draw_image(cr, d, f, images, missing, how);
-            break;
-        case core::FrameKind::Shape:   // its fill / stroke are all it has
-            break;
-        }
-        if (op < 1) { cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, op); }
-        if (f.stroke_w > 0 && paint(f.stroke, f.stroke_tint)) {
-            cairo_save(cr);
-            cairo_set_line_width(cr, f.stroke_w);
-            // s204: its ends, corners, dashes; under an arrow the line stops short.
-            const auto dash = core::doc::dash_pattern(f);
-            cairo_set_line_cap(cr, static_cast<cairo_line_cap_t>(f.dash == 2 ? 1 : std::clamp(f.cap, 0, 2)));
-            cairo_set_line_join(cr, static_cast<cairo_line_join_t>(std::clamp(f.join, 0, 2)));
-            if (!dash.empty()) cairo_set_dash(cr, dash.data(), static_cast<int>(dash.size()), 0);
-            if (core::doc::has_outline(f)) {
+            // s021: the swatch at its tint; the frame's opacity on each part.
+            const double op = std::clamp(f.opacity, 0.0, 1.0);
+            const auto paint = [&](const std::string& sw, double tint) {
+                const auto* s = d.as<core::Swatch>(sw);
+                if (!s) return false;
+                const auto c = core::tint_rgb(core::doc::screen_rgb(*s), tint);
+                cairo_set_source_rgba(cr, ((c >> 16) & 0xff) / 255.0, ((c >> 8) & 0xff) / 255.0, (c & 0xff) / 255.0, op);
+                return true;
+            };
+            // s197: the frame's outline -- its box, or a shape's oval / path.
+            const auto outline = [&] {
+                if (!core::doc::has_outline(f) && f.radius <= 0) { cairo_rectangle(cr, f.x, f.y, f.w, f.h); return; }   // s205: or rounded
                 cairo_new_path(cr);
-                for (const auto& o : core::doc::stroke_ops(f)) {
+                for (const auto& o : core::doc::outline_ops(f)) {
                     if (o.op == 'M') cairo_move_to(cr, o.v[0], o.v[1]);
                     else if (o.op == 'L') cairo_line_to(cr, o.v[0], o.v[1]);
                     else if (o.op == 'C') cairo_curve_to(cr, o.v[0], o.v[1], o.v[2], o.v[3], o.v[4], o.v[5]);
                     else cairo_close_path(cr);
                 }
-            } else {
+            };
+            if (paint(f.fill, f.fill_tint)) {   // s016
                 outline();
-            }
-            cairo_stroke(cr);
-            for (const auto& poly : core::doc::end_shapes(f)) {
-                for (std::size_t i = 0; i < poly.size(); ++i)
-                    (i ? cairo_line_to : cairo_move_to)(cr, poly[i].x, poly[i].y);
-                cairo_close_path(cr);
+                cairo_set_fill_rule(cr, f.subs.empty() ? CAIRO_FILL_RULE_WINDING : CAIRO_FILL_RULE_EVEN_ODD);   // s211: holes
                 cairo_fill(cr);
+                cairo_set_fill_rule(cr, CAIRO_FILL_RULE_WINDING);
             }
-            cairo_restore(cr);
+            if (op < 1) cairo_push_group(cr);
+            switch (f.kind) {
+            case core::FrameKind::Text:
+                if (f.story.empty()) break;
+                cairo_save(cr);
+                cairo_translate(cr, f.x, f.y);
+                // s023: markers filled in -- a master's for the page it's drawn on.
+                if (const auto& rs = flows.resolved(d, f.story, d.as<core::Master>(owner) ? on_page : std::string{}); rs.any)
+                    draw_frame_text(cr, d, f.story, rs.flow, fid, 0, 0, 0.0, &rs.text);
+                else
+                    draw_frame_text(cr, d, f.story, flows.get(d, f.story), fid, 0, 0, 0.0);
+                cairo_restore(cr);
+                break;
+            case core::FrameKind::Image:
+                draw_image(cr, d, f, images, missing, how);
+                break;
+            case core::FrameKind::Shape:   // its fill / stroke are all it has
+                break;
+            }
+            if (op < 1) { cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, op); }
+            if (f.stroke_w > 0 && paint(f.stroke, f.stroke_tint)) {
+                cairo_save(cr);
+                cairo_set_line_width(cr, f.stroke_w);
+                // s204: its ends, corners, dashes; under an arrow the line stops short.
+                const auto dash = core::doc::dash_pattern(f);
+                cairo_set_line_cap(cr, static_cast<cairo_line_cap_t>(f.dash == 2 ? 1 : std::clamp(f.cap, 0, 2)));
+                cairo_set_line_join(cr, static_cast<cairo_line_join_t>(std::clamp(f.join, 0, 2)));
+                if (!dash.empty()) cairo_set_dash(cr, dash.data(), static_cast<int>(dash.size()), 0);
+                if (core::doc::has_outline(f)) {
+                    cairo_new_path(cr);
+                    for (const auto& o : core::doc::stroke_ops(f)) {
+                        if (o.op == 'M') cairo_move_to(cr, o.v[0], o.v[1]);
+                        else if (o.op == 'L') cairo_line_to(cr, o.v[0], o.v[1]);
+                        else if (o.op == 'C') cairo_curve_to(cr, o.v[0], o.v[1], o.v[2], o.v[3], o.v[4], o.v[5]);
+                        else cairo_close_path(cr);
+                    }
+                } else {
+                    outline();
+                }
+                cairo_stroke(cr);
+                for (const auto& poly : core::doc::end_shapes(f)) {
+                    for (std::size_t i = 0; i < poly.size(); ++i)
+                        (i ? cairo_line_to : cairo_move_to)(cr, poly[i].x, poly[i].y);
+                    cairo_close_path(cr);
+                    cairo_fill(cr);
+                }
+                cairo_restore(cr);
+            }
+            if (turn) cairo_restore(cr);   // s228
+        };
+        if (f.fx.any()) {
+            const double grow = (d.as<core::Swatch>(f.stroke) ? (f.end_a || f.end_b ? f.stroke_w * 4.5 + 2 : f.stroke_w / 2) : 0) + 0.5;
+            const core::Rect fb = core::frame_bounds(f);
+            const auto shape = [&](cairo_t* c) {   // its outline, turned as it is
+                cairo_save(c);
+                if (core::turned(f)) {
+                    const auto m = core::frame_xf(f);
+                    cairo_matrix_t cm;
+                    cairo_matrix_init(&cm, m.xx, m.yx, m.xy, m.yy, m.x0, m.y0);
+                    cairo_transform(c, &cm);
+                }
+                if (!core::doc::has_outline(f) && f.radius <= 0) cairo_rectangle(c, f.x, f.y, f.w, f.h);
+                else {
+                    cairo_new_path(c);
+                    for (const auto& o : core::doc::outline_ops(f)) {
+                        if (o.op == 'M') cairo_move_to(c, o.v[0], o.v[1]);
+                        else if (o.op == 'L') cairo_line_to(c, o.v[0], o.v[1]);
+                        else if (o.op == 'C') cairo_curve_to(c, o.v[0], o.v[1], o.v[2], o.v[3], o.v[4], o.v[5]);
+                        else cairo_close_path(c);
+                    }
+                }
+                cairo_restore(c);
+            };
+            with_effects(cr, d, f.fx, 1, core::Rect{fb.x - grow, fb.y - grow, fb.w + 2 * grow, fb.h + 2 * grow}, body, shape);
+        } else {
+            body(cr);
         }
-        if (turn) cairo_restore(cr);   // s228
         if (cut) cairo_restore(cr);   // s155
         if (!how.stop_after.empty() && fid == how.stop_after) return true;   // s193
     }
@@ -503,6 +536,7 @@ PageKey page_key(const core::Doc& d, FlowCache& flows, const core::Doc::Id& id) 
             rec(fid);
             const auto& f = *d.as<core::Frame>(fid);
             if (!f.asset.empty()) rec(f.asset);
+            if (f.fx.shadow && !f.fx.shadow_swatch.empty()) rec(f.fx.shadow_swatch);   // s375
             if (f.kind != core::FrameKind::Text || f.story.empty()) continue;
             const auto* st = d.as<core::Story>(f.story);
             if (!st) continue;

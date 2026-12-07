@@ -2,6 +2,7 @@
 // but every mark goes through libs/plate: text as glyph runs from the very
 // Pango lines the canvas draws, colour from the swatches, page boxes.
 #include "layout/Export.hpp"
+#include "layout/Effects.hpp"
 #ifdef COMPOSIX_HAVE_QPDF
 #include "plate/qpdf.hpp"   // s371: a placed PDF's page as a form
 #endif
@@ -117,6 +118,7 @@ struct Ctx {
     bool x1a = false;
     std::map<std::string, bool> see_through;   // asset -> its picture has see-through pixels
     std::vector<std::string> flattened;         // "page 3: a frame at 50% opacity"
+    std::vector<std::string> fx_pictures;       // s375: "page 3: a frame's shadow" -- drawn as a 300 ppi picture
 };
 
 // s193: does this asset's picture (for print) have see-through pixels?
@@ -405,9 +407,10 @@ void draw_frames(Ctx& c, plate::Page& pg, const core::Doc::Id& owner, const core
         // (to the press's CMYK, as any RGB picture); what's above stays vector.
         if (c.x1a) {
             const auto* a = f.kind == core::FrameKind::Image ? c.d.as<core::Asset>(f.asset) : nullptr;
-            const bool clear = f.opacity < 1 || (a && asset_see_through(c, *a, f, f.asset));
+            const bool clear = f.opacity < 1 || f.fx.any() || (a && asset_see_through(c, *a, f, f.asset));   // s375: effects too
             if (clear) {
-                const double grow = (c.d.as<core::Swatch>(f.stroke) ? (f.end_a || f.end_b ? f.stroke_w * 4.5 + 2 : f.stroke_w / 2) : 0) + 0.5;   // s204: arrows
+                const double grow = (c.d.as<core::Swatch>(f.stroke) ? (f.end_a || f.end_b ? f.stroke_w * 4.5 + 2 : f.stroke_w / 2) : 0) + 0.5
+                                    + effects_reach(f.fx);   // s204: arrows; s375: its shadow, its blur
                 const core::Rect fb = core::frame_bounds(f);   // s228: where it reaches, turned
                 core::Rect box{fb.x - grow, fb.y - grow, fb.w + 2 * grow, fb.h + 2 * grow};
                 const double bl = core::bleed_of(c.d, on_page);
@@ -444,11 +447,61 @@ void draw_frames(Ctx& c, plate::Page& pg, const core::Doc::Id& owner, const core
                     pg.image(id, {x0, y0, x1 - x0, y1 - y0});
                     const std::string where = page ? "page " + c.d.folio(on_page) : "a master";
                     c.flattened.push_back(where + ": " + (f.opacity < 1 ? "a frame at " + core::tint_text(f.opacity) + " opacity"
-                                                                        : "a see-through picture" + (a ? " (" + a->name + ")" : std::string{})));
+                                                        : f.fx.any() ? std::string("a frame's effects")
+                                                        : "a see-through picture" + (a ? " (" + a->name + ")" : std::string{})));
                 }
                 pg.restore();
                 continue;
             }
+        }
+        // s375: effects (shadow, feather, blur) -- the frame alone, drawn through
+        // them as a 300 ppi picture with its see-through kept (what's under it
+        // stays as it is). A shadow alone could keep the frame vector; one picture
+        // keeps the shadow and the frame in register, so the whole of it goes in.
+        if (f.fx.any()) {
+            const double grow = (c.d.as<core::Swatch>(f.stroke) ? (f.end_a || f.end_b ? f.stroke_w * 4.5 + 2 : f.stroke_w / 2) : 0) + 0.5 + effects_reach(f.fx);
+            const core::Rect fb = core::frame_bounds(f);
+            const double bl = core::bleed_of(c.d, on_page);
+            const double pw = page ? page->w : fb.r() + grow, ph = page ? page->h : fb.b() + grow;
+            const double x0 = std::max(fb.x - grow, -bl), y0 = std::max(fb.y - grow, -bl);
+            const double x1 = std::min(fb.r() + grow, pw + bl), y1 = std::min(fb.b() + grow, ph + bl);
+            if (x1 > x0 && y1 > y0) {
+                const double k = std::min(300.0 / 72.0, 6000.0 / std::max(x1 - x0, y1 - y0));
+                const int W = std::max(1, static_cast<int>(std::ceil((x1 - x0) * k))), H = std::max(1, static_cast<int>(std::ceil((y1 - y0) * k)));
+                cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, W, H);
+                cairo_t* cr = cairo_create(s);
+                cairo_scale(cr, k, k);
+                cairo_translate(cr, -x0, -y0);
+                PageDraw how;
+                how.only = fid;
+                draw_page(cr, c.d, on_page.empty() ? owner : on_page, c.flows, c.images, nullptr, how);
+                cairo_destroy(cr);
+                cairo_surface_flush(s);
+                std::vector<std::uint8_t> rgb(static_cast<std::size_t>(W) * H * 3), alpha(static_cast<std::size_t>(W) * H);
+                const unsigned char* data = cairo_image_surface_get_data(s);
+                const int stride = cairo_image_surface_get_stride(s);
+                for (int y = 0; y < H; ++y)
+                    for (int x = 0; x < W; ++x) {
+                        const std::uint32_t p = reinterpret_cast<const std::uint32_t*>(data + static_cast<std::ptrdiff_t>(y) * stride)[x];
+                        const std::size_t i = static_cast<std::size_t>(y) * W + x;
+                        const unsigned al = p >> 24;
+                        const auto un = [al](unsigned v) { return static_cast<std::uint8_t>(al ? std::min(255u, (v * 255 + al / 2) / al) : 0); };   // premultiplied -> straight
+                        rgb[i * 3] = un((p >> 16) & 0xff);
+                        rgb[i * 3 + 1] = un((p >> 8) & 0xff);
+                        rgb[i * 3 + 2] = un(p & 0xff);
+                        alpha[i] = static_cast<std::uint8_t>(al);
+                    }
+                cairo_surface_destroy(s);
+                const auto id = c.doc.add_image_rgb(W, H, rgb.data(), alpha.data());
+                pg.image(id, {x0, y0, x1 - x0, y1 - y0});
+                std::string what;
+                if (f.fx.shadow) what = "shadow";
+                if (f.fx.feather > 0) what += std::string(what.empty() ? "" : ", ") + "feather";
+                if (f.fx.blur > 0) what += std::string(what.empty() ? "" : ", ") + "blur";
+                c.fx_pictures.push_back((page ? "page " + c.d.folio(on_page) : std::string("a master")) + " (" + what + ")");
+            }
+            pg.restore();
+            continue;
         }
         if (core::turned(f)) {   // s228: turned -- everything it draws, through its turn
             const auto m = core::frame_xf(f);
@@ -645,6 +698,11 @@ bool export_print_pdf(const core::Doc& d, const std::string& path, const PdfOpti
         for (const auto& f : c.flattened) if (list.find(f) == std::string::npos) list += (list.empty() ? "" : "; ") + f;
         report->warnings.push_back("Transparency flattened for PDF/X-1a (300 ppi, process colour -- spot inks and black text "
                                    "under it print as CMYK there): " + list);
+    }
+    if (report && !c.fx_pictures.empty()) {   // s375: what went in as a picture, and what that costs
+        std::string list;
+        for (const auto& f : c.fx_pictures) if (list.find(f) == std::string::npos) list += (list.empty() ? "" : "; ") + f;
+        report->warnings.push_back("Frames with effects drawn as 300 ppi pictures (their text and lines no longer vector there): " + list);
     }
     if (report && doc.standard() != plate::Standard::None)
         report->warnings.insert(report->warnings.begin(), std::string("Standard: ") +

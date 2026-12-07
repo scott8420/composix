@@ -202,6 +202,7 @@ public:
         double x = 0, y = 0;
         bool zoom = false;   // s241: with the Zoom tool -- the zoom levels
         bool text = false;   // s274: typing, in the story being edited -- the text menu (the caret there)
+        std::string guide;   // s375: a guide right-clicked -- the Guides manager, it picked
     };
     // s241: zoom to `pct` about a point on screen (the pointer's place kept).
     void zoom_about(double pct, double sx, double sy);

@@ -117,6 +117,15 @@ Canvas::Canvas(core::Doc& d, core::DocJournal& j)
             ContextHit h;
             h.x = x;
             h.y = y;
+            if (m_show_guides && !m_guides_locked) {   // s375: a guide, before frames (it lies on top) -- the Guides manager
+                h.guide = core::hit_guide(m_doc, m_placed, lx, ly, 4 / m_vp.scale());
+                if (!h.guide.empty()) {
+                    if (const auto* g = m_doc.as<core::Guide>(h.guide)) h.page = g->owner;
+                    if (auto lg = log::get(log::Area::View)) lg->info("context: guide '{}' on '{}'", h.guide, h.page);
+                    m_sig_context.emit(h);
+                    return;
+                }
+            }
             h.frame = core::hit_frame(m_doc, m_placed, lx, ly, 3 / m_vp.scale());
             if (!h.frame.empty()) {
                 if (std::find(m_sel.begin(), m_sel.end(), h.frame) == m_sel.end()) pick({h.frame});
@@ -1998,8 +2007,20 @@ void Canvas::on_drag_begin(double x, double y) {
             return;
         }
     }
-    const auto hit = core::hit_frame(m_doc, m_placed, dx, dy, 3 / m_vp.scale());
+    auto hit = core::hit_frame(m_doc, m_placed, dx, dy, 3 / m_vp.scale());
     const bool adding = m_mods_shift;
+    // s376 (Scott: "trying to select an object under another"): Ctrl+click on
+    // the one picked digs down -- the next frame under the pointer below it
+    // (from the bottom, back to the top). The first Ctrl+click still picks
+    // the frame itself (inside its group, s300).
+    if (!hit.empty() && m_mods_ctrl && !adding && m_sel.size() == 1) {
+        const auto stack = core::hit_frames(m_doc, m_placed, dx, dy, 3 / m_vp.scale());
+        if (const auto at = std::find(stack.begin(), stack.end(), m_sel.front()); at != stack.end() && stack.size() > 1) {
+            hit = std::next(at) == stack.end() ? stack.front() : *std::next(at);
+            pick({hit});
+            if (auto lg = log::get(log::Area::View)) lg->info("dig: {} of {} under the pointer -> {}", (at - stack.begin()) + 1, stack.size(), hit);
+        }
+    }
     if (!hit.empty()) {
         // s300: a grouped frame brings its group (Ctrl+click: just the one, inside it)
         const auto unit = m_mods_ctrl ? std::vector<std::string>{hit} : core::with_groups(m_doc, {hit});

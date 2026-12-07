@@ -225,7 +225,7 @@ Glib::RefPtr<Gio::Menu> Shell::build_menu() {  // zone: the menubar's model (s27
         docs->append("Close Project", "win.close-project");   // s145; s146: under Open (Scott)
         section(file, {{"Save", "win.save"}, {"Save As\u2026", "win.save-as"}});
         section(file, {{"Place Image\u2026", "win.place"}, {"Import ODT\u2026", "win.import-odt"}, {"Import Folio\u2026", "win.import-folio"}});   // s370
-        section(file, {{"Export PDF\u2026", "win.export-pdf"}, {"Export EPUB\u2026", "win.export-epub"}, {"Colour Report\u2026", "win.color-report"}});   // s369
+        section(file, {{"Export PDF\u2026", "win.export-pdf"}, {"Export Image\u2026", "win.export-image"}, {"Export EPUB\u2026", "win.export-epub"}, {"Colour Report\u2026", "win.color-report"}});   // s369
         section(file, {{"Quit", "win.quit"}});
     }
     bar->append_submenu("_File", file);

@@ -165,6 +165,9 @@ std::vector<Issue> preflight_issues(const core::Doc& d, FlowCache& flows, const 
             out.push_back({L::Warning, "transparency", "Transparency (" + core::tint_text(f.opacity) +
                                                            " opacity) \u2014 flattened for PDF/X-1a (300 ppi, process colour there)" +
                                                            where(d, pg), pg, fid});
+        if (f.fx.any())   // s375: drawn as a picture in the print PDF (flattened under X-1a)
+            out.push_back({L::Info, "effects", std::string("Effects (shadow / feather / blur) \u2014 printed as a 300 ppi picture") +
+                                                   (o.standard == 1 ? ", flattened for PDF/X-1a" : "") + where(d, pg), pg, fid});
     }
     // Colours: spot plates (info); RGB swatches in use under X-1a.
     std::map<std::string, std::string> used;   // swatch -> a frame using it

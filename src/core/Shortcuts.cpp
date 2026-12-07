@@ -146,6 +146,7 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         {"General", "win.save-as",       {"<Ctrl><Shift>s"}, "", "Save as a new project folder"},
         {"General", "win.close-project", {"<Ctrl>w"}, "", "Close the project (asking to save changes) -- an empty Untitled one in its place"},   // s145
         {"General", "win.export-pdf",    {"<Ctrl>e"}, "", "Export PDF"},
+        {"General", "win.export-image",  {"<Ctrl><Alt>e"}, "", "Export pages as PNG or JPEG pictures (resolution, quality / compression)"},   // s377
         {"General", "win.story-editor",  {"<Ctrl><Shift>y"}, "", "Story editor: the story being edited / picked, as running text"},
         {"General", "win.find",          {"<Ctrl>f"}, "", "Find / Change (across every story)"},
         {"General", "win.place",         {"<Ctrl><Shift>p"}, "", "Place an image (into the picked image frame, or click / drag on a page)"},
@@ -177,6 +178,7 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         {"Mouse", "", {}, "Drop an image file on a page", "Place it there (on an image frame: into it)"},
         {"Mouse", "", {}, "Tab ruler", "While typing: click the strip over the column to add a tab stop; drag to move, drag off to remove; double-click: left / centre / right / decimal; Shift+double-click: dot leader. These are the paragraph's own stops (the selected paragraphs'); \u21BA Reset to style puts back its style's"},
         {"Mouse", "", {}, "Ctrl+Shift+click", "Override a master item on a page (its own copy; Remove override goes back)"},
+        {"Mouse", "", {}, "Ctrl+click (canvas)", "A frame inside its group; again on the picked frame: the next one under it (round to the top)"},   // s376
         {"Mouse", "", {}, "Esc", "Cancel a drag, put down a loaded image, then clear the picks"},
 
         // ── Text (s023: special characters, while editing) ─────────────────
@@ -229,6 +231,7 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         {"View", "win.toggle-snap",      {"<Ctrl>semicolon"}, "", "Snap to guides & edges on / off"},
         {"View", "win.toggle-guide-lock", {"<Ctrl><Alt>semicolon"}, "", "Lock / unlock the guides (locked: not moved or pulled off)"},   // s153
         {"View", "", {}, "Drag out of a ruler", "Pull a guide onto a page -- it snaps to edges, margins, columns, guides (off the page removes it)"},
+        {"View", "", {}, "Right-click a guide", "The Guides manager -- set each guide's place exactly, add or remove guides"},   // s375
         {"View", "win.go-up",            {"<Alt>Up"}, "", "Up -- a level, from an open page, master, story ... to its section's tiles (mouse: back button)"},
         {"View", "win.go-forward",       {}, "", "Forward -- back into what you just came up from (mouse: forward button)"},
         {"View", "win.nav-left",         {"<Alt>Left"}, "", "Pages open: the previous spread; elsewhere: Back"},   // s361

@@ -1012,6 +1012,10 @@ void Shell::on_canvas_context(const views::Canvas::ContextHit& hit) {  // handle
             h.text = true;
         }
     m_ctx = h;
+    if (!h.guide.empty()) {   // s375: a guide right-clicked -- straight to the Guides manager, it in hand
+        on_guides(h.page, h.guide);
+        return;
+    }
     auto menu = Gio::Menu::create();
     {   // s359 (WK1): a band under the pointer -- its fit to accept / reject, its problem to fit
         m_fit_at = {};
@@ -1154,6 +1158,11 @@ void Shell::on_canvas_context(const views::Canvas::ContextHit& hit) {  // handle
         auto more = Gio::Menu::create();
         more->append("Fit the Pages", "win.zoom-fit");
         menu->append_section(more);
+    }
+    if (!h.text && !h.zoom && h.frame.empty() && (m_doc.as<core::Page>(h.page) || m_doc.as<core::Master>(h.page))) {   // s375
+        auto gd = Gio::Menu::create();
+        gd->append("Guides\u2026", "win.guides");
+        menu->append_section(gd);
     }
     auto& canvas = m_canvas_view.canvas();
     if (!m_ctx_menu) {
@@ -2248,6 +2257,24 @@ void Shell::on_inspector_edit(const std::string& key, const std::string& choice)
             did = core::doc::edit_frames(m_journal, m_doc, m_inspected, labels.at(key), [&](core::Frame& f) {
                 (key == "dash" ? f.dash : key == "cap" ? f.cap : key == "join" ? f.join : key == "end_a" ? f.end_a : f.end_b) = v;
             });
+        } else if (key.rfind("fx_", 0) == 0) {   // s375: effects
+            static const std::map<std::string, std::string> labels{
+                {"fx_shadow", "Shadow"}, {"fx_swatch", "Shadow colour"}, {"fx_sop", "Shadow opacity"}, {"fx_sdx", "Shadow offset"},
+                {"fx_sdy", "Shadow offset"}, {"fx_ssize", "Shadow size"}, {"fx_feather", "Feather"}, {"fx_blur", "Blur"}};
+            if (const auto it = labels.find(key); it != labels.end()) {
+                const double v = key == "fx_swatch" ? 0 : std::stod(choice);
+                did = core::doc::edit_frames(m_journal, m_doc, m_inspected, it->second, [&](core::Frame& f) {
+                    auto& e = f.fx;
+                    if (key == "fx_shadow") e.shadow = v != 0;
+                    else if (key == "fx_swatch") e.shadow_swatch = choice;
+                    else if (key == "fx_sop") e.shadow_opacity = std::clamp(v / 100, 0.0, 1.0);
+                    else if (key == "fx_sdx") e.shadow_dx = std::clamp(v, -1000.0, 1000.0);
+                    else if (key == "fx_sdy") e.shadow_dy = std::clamp(v, -1000.0, 1000.0);
+                    else if (key == "fx_ssize") e.shadow_size = std::clamp(v, 0.0, 500.0);
+                    else if (key == "fx_feather") e.feather = std::clamp(v, 0.0, 500.0);
+                    else if (key == "fx_blur") e.blur = std::clamp(v, 0.0, 500.0);
+                });
+            }
         } else if (key == "radius") {   // s205: rounded corners
             const double v = std::max(0.0, std::stod(choice));
             did = core::doc::edit_frames(m_journal, m_doc, m_inspected, "Corner radius", [&](core::Frame& f) {
@@ -2402,6 +2429,7 @@ void Shell::on_inspector_edit(const std::string& key, const std::string& choice)
 // several); nothing picked: back to the opened pages.
 void Shell::on_canvas_selection() {  // handler
     auto& cv = m_canvas_view.canvas();
+    layer_objects_sync();   // s376: the Layers card marks what's picked
     // s336: typing in a table's cell -- the inspector is about its words.
     if (!cv.editing() && cv.cell_editing()) {
         const auto& c = cv.typing_cell();

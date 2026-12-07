@@ -19,6 +19,7 @@
 #include <gdkmm/contentprovider.h>
 #include <gdkmm/drop.h>
 #include <glibmm/main.h>
+#include <glibmm/markup.h>
 
 #include <algorithm>
 #include <set>
@@ -263,7 +264,23 @@ void Navigator::build_card(const core::SegmentInfo& si, const std::vector<const 
                 ib->append(*chip);
                 c.layer_chips[it->id] = {chip, rgb};
             }
-            if (s == core::Segment::Layers) layer_toggles(c, *it, *ib);   // s308: eye, padlock, printer
+            if (s == core::Segment::Layers) {   // s376: its objects open / closed
+                auto ar = Gtk::make_managed<Gtk::Button>();
+                ar->set_name("nav.layer." + it->id + ".objects");
+                ar->set_has_frame(false);
+                ar->set_focus_on_click(false);
+                ar->add_css_class("cx-disclose");
+                ar->set_valign(Gtk::Align::CENTER);
+                ar->set_tooltip_text("Its objects on these pages");
+                const std::string lid = it->id;
+                ar->signal_clicked().connect([this, lid] {
+                    if (m_objs_closed.count(lid)) m_objs_closed.erase(lid); else m_objs_closed.insert(lid);
+                    apply_layer_objects();
+                });
+                ib->prepend(*ar);
+                c.obj_arrows[it->id] = ar;
+            }
+            if (s == core::Segment::Layers && it->id != "layer.default") layer_toggles(c, *it, *ib);   // s308: eye, padlock, printer
             auto il = Gtk::make_managed<Gtk::Label>(it->title);
             il->set_xalign(0.0f);
             il->set_hexpand(true);
@@ -300,11 +317,21 @@ void Navigator::build_card(const core::SegmentInfo& si, const std::vector<const 
             if (it->thumb.flag) b->add_css_class("cx-warn");
             b->set_visible(!it->badge.empty());
             ib->append(*b);
-            row->set_child(*ib);
+            if (s == core::Segment::Layers) {   // s376: the row, its objects under it
+                auto col = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 0);
+                col->append(*ib);
+                auto objs = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 0);
+                objs->set_name("nav.layer." + it->id + ".list");
+                col->append(*objs);
+                c.obj_boxes[it->id] = objs;
+                row->set_child(*col);
+            } else {
+                row->set_child(*ib);
+            }
             c.list->append(*row);
             c.rows[it->id] = row;
             c.labels[it->id] = {il, b};
-            if (s == core::Segment::Layers) layer_row_drag(*row, it->id);   // s341: dragged into another place
+            if (s == core::Segment::Layers && it->id != "layer.default") layer_row_drag(*row, it->id);   // s341: dragged into another place
             if (s == core::Segment::Styles) {   // s360 (ST1): right-click -- Change All to, Delete and Replace with, Find Its Text
                 const std::string sid = it->id;
                 wire_context(*row, [sid] { Pick p; p.items = {sid}; return p; });
@@ -316,6 +343,7 @@ void Navigator::build_card(const core::SegmentInfo& si, const std::vector<const 
         c.body->append(*c.list);
     }
     if (s == core::Segment::Pages) wire_page_drop(c);
+    if (s == core::Segment::Layers) Glib::signal_idle().connect_once([this] { apply_layer_objects(); });   // s376 (the card in its place first)
     wire_card_drag(c);
     show_open(c);
     m_cards.append(*c.box);
@@ -1418,6 +1446,59 @@ std::string Navigator::spreads_text() const {
             out += ']';
         }
     return out;
+}
+
+// s376 (Scott): each layer's objects on the pages on show, under its row.
+void Navigator::set_layer_objects(std::map<std::string, std::vector<ObjRow>> by_layer) {
+    if (by_layer == m_layer_objs) return;
+    m_layer_objs = std::move(by_layer);
+    apply_layer_objects();
+}
+
+void Navigator::apply_layer_objects() {
+    Card* c = card(core::Segment::Layers);
+    if (!c) return;
+    for (auto& [lid, box] : c->obj_boxes) {
+        while (auto* w = box->get_first_child()) box->remove(*w);
+        const auto it = m_layer_objs.find(lid);
+        const std::size_t n = it == m_layer_objs.end() ? 0 : it->second.size();
+        const bool closed = m_objs_closed.count(lid) > 0;
+        if (auto a = c->obj_arrows.find(lid); a != c->obj_arrows.end()) {
+            a->second->set_icon_name(closed || !n ? "pan-end-symbolic" : "pan-down-symbolic");
+            a->second->set_sensitive(n > 0);
+        }
+        box->set_visible(n > 0 && !closed);
+        if (!n || closed) continue;
+        for (const auto& o : it->second) {
+            auto r = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 4);
+            r->set_name("nav.object." + o.id);
+            r->add_css_class("cx-obj-row");
+            r->set_margin_start(28 + 14 * o.depth);
+            r->set_margin_top(1);
+            r->set_margin_bottom(1);
+            auto l = Gtk::make_managed<Gtk::Label>();
+            l->set_xalign(0.0f);
+            l->set_hexpand(true);
+            l->set_ellipsize(Pango::EllipsizeMode::END);
+            const auto esc = Glib::Markup::escape_text(o.title);
+            l->set_markup(o.picked ? "<b>\u25B8 " + esc + "</b>" : esc);
+            if (!o.picked) l->add_css_class("dim-label");
+            r->append(*l);
+            auto g = Gtk::GestureClick::create();
+            g->set_button(GDK_BUTTON_PRIMARY);
+            const std::string id = o.id;
+            auto* gp = g.get();
+            g->signal_pressed().connect([this, gp, id](int, double, double) {
+                gp->set_state(Gtk::EventSequenceState::CLAIMED);   // the object, not the layer's row
+                const auto st = gp->get_current_event_state();
+                m_obj_sig.emit(id, (st & Gdk::ModifierType::CONTROL_MASK) == Gdk::ModifierType::CONTROL_MASK,
+                               (st & Gdk::ModifierType::SHIFT_MASK) == Gdk::ModifierType::SHIFT_MASK);
+            });
+            r->add_controller(g);
+            r->set_tooltip_text("Pick it (Shift: add to the picks)");
+            box->append(*r);
+        }
+    }
 }
 
 }  // namespace composix::views

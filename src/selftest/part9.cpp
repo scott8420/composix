@@ -2291,7 +2291,10 @@ void part9() {
         core::DocJournal j{d};
         d.set_door([&j] { return j.open(); });
         core::load_sample(d);
-        check("layers card: none until one is made", core::project(d, "").in(core::Segment::Layers).empty());
+        {   // s376 (Scott: "there should be a default layer"): none made yet -- the one every frame is on, shown as Layer 1
+            const auto in = core::project(d, "").in(core::Segment::Layers);
+            check("layers card: none made -- Layer 1, every frame on it", in.size() == 1 && in[0]->id == "layer.default" && in[0]->title == "Layer 1");
+        }
         const auto top = D::add_layer(j, d, "Notes");
         const auto ls = D::layers(d);
         D::edit_layer(j, d, ls.front(), "Hide Layer", [](core::Layer& l) { l.visible = false; });

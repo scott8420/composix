@@ -245,6 +245,8 @@ struct PageDraw {
     // s193: draw up to and including this frame, then stop (the PDF/X-1a
     // flattener's "everything to here"); "" = all of it.
     std::string stop_after;
+    // s375: this frame alone (its effects drawn) -- the print PDF's picture of it.
+    std::string only;
 };
 void draw_page(cairo_t* cr, const core::Doc& d, const core::Doc::Id& page_or_master, FlowCache& flows,
                const ImageSource& images, std::set<std::string>* missing = nullptr, const PageDraw& how = {});
@@ -302,6 +304,28 @@ bool export_pdf(const core::Doc& d, const std::string& path, const PdfOptions& o
 // for now (separations: s016).
 bool export_print_pdf(const core::Doc& d, const std::string& path, const PdfOptions& opt, const ImageSource& images,
                       PdfReport* report = nullptr, std::string* err = nullptr);
+
+// s377 (Scott): pages as pictures -- PNG (its compression level, 0 - 9) or
+// JPEG (its quality, 1 - 100), at a resolution, each page one file (several:
+// "<base>-<folio>.<ext>"), the resolution written in it so it prints at size.
+// `pages` empty = every page. Bleed: the page and its bleed. Transparent: a
+// PNG's paper left clear. A side over 32000 px is lowered (and said).
+struct ImageOptions {
+    bool   jpeg = false;
+    int    quality = 90;        // JPEG
+    int    level = 6;           // PNG
+    double ppi = 300;
+    bool   bleed = false;
+    bool   transparent = false; // PNG
+    std::vector<std::string> pages;
+    std::function<void(double, const std::string&)> progress;
+};
+struct ImageReport { std::vector<std::string> files; std::vector<std::string> notes; };
+bool export_images(const core::Doc& d, const std::string& path, const ImageOptions& opt, const ImageSource& images,
+                   ImageReport* report = nullptr, std::string* err = nullptr);
+// The file each page goes to: `path` itself for one page; else its stem,
+// "-" and the page's folio, then its extension.
+std::vector<std::string> image_paths(const core::Doc& d, const std::string& path, const std::vector<std::string>& pages);
 
 // What's worth a look after an export (shared by both writers).
 void preflight(const core::Doc& d, const std::vector<std::string>& missing, int pages, PdfReport* report);

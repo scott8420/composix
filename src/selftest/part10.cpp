@@ -5,6 +5,8 @@
 // in the placed PDF comes back out of every PDF that should keep it as type.
 #include "Selftest.hpp"
 #include "layout/PdfPlace.hpp"
+#include "layout/Effects.hpp"
+#include <gdk-pixbuf/gdk-pixbuf.h>
 
 #include <cairo-pdf.h>
 #ifdef COMPOSIX_HAVE_QPDF
@@ -119,6 +121,160 @@ void part10() {
         check("pdf place: the print PDF -- the page carried as itself (a form), its words text, the report says so",
               ok && b.find("/Subtype /Form") != std::string::npos && L::pdf_text(print).find("Klimtword") != std::string::npos && said, err);
 #endif
+    }
+    // ── s375: effects -- drop shadow, feather, blur ─────────────────────────
+    {
+        std::cout << "\n-- s375: effects --\n";
+        namespace D = core::doc;
+        core::Doc d;
+        core::load_sample(d);
+        core::DocJournal j{d};
+        const auto pg = D::add_pages(j, d, d.ids_of<core::Page>().back(), 1, "");
+        core::Swatch sw;
+        sw.name = "fx blue";
+        sw.model = core::ColorModel::RGB;
+        sw.v = {0, 0, 255, 0};
+        sw.preview = 0x0000ff;
+        const auto blue = D::add_swatch(j, d, sw);
+        const auto fid = pg.empty() ? std::string{} : D::add_frame(j, d, pg[0], core::FrameKind::Shape, {100, 100, 100, 60});
+        check("s375 setup: a blank page, a blue box on it", !fid.empty() && !blue.empty());
+        if (!fid.empty()) {
+            D::edit_frames(j, d, {fid}, "Fill", [&](core::Frame& f) { f.fill = blue; f.stroke.clear(); });
+            check("s375 model: no effects by default, none saved", !d.as<core::Frame>(fid)->fx.any() &&
+                  core::to_json(d).find("\"fx\"") == std::string::npos);
+            // The page drawn at 1 px a point on white; the colour at a point.
+            L::FlowCache flows;
+            const auto at = [&](double x, double y) {
+                cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 300, 260);
+                cairo_t* cr = cairo_create(s);
+                cairo_set_source_rgb(cr, 1, 1, 1);
+                cairo_paint(cr);
+                L::draw_page(cr, d, pg[0], flows, {}, nullptr, {});
+                cairo_destroy(cr);
+                cairo_surface_flush(s);
+                const auto p = reinterpret_cast<const std::uint32_t*>(cairo_image_surface_get_data(s) +
+                                                                      static_cast<std::ptrdiff_t>(y) * cairo_image_surface_get_stride(s))[static_cast<int>(x)];
+                cairo_surface_destroy(s);
+                return p & 0xffffff;
+            };
+            const auto set = [&](const std::function<void(core::Effects&)>& f) {
+                D::edit_frames(j, d, {fid}, "Effects", [&](core::Frame& fr) { fr.fx = {}; f(fr.fx); });
+            };
+            check("s375 none: past the box's corner is paper", at(206, 166) == 0xffffff && at(150, 130) == 0x0000ff);
+            set([](core::Effects& e) { e.shadow = true; e.shadow_dx = 8; e.shadow_dy = 8; e.shadow_size = 0; e.shadow_opacity = 1; });
+            check("s375 shadow: under the box's corner, offset -- dark", (at(205, 165) & 0xff) < 0x40, std::to_string(at(205, 165)));
+            check("s375 shadow: ... not before the box", at(96, 96) == 0xffffff);
+            check("s375 shadow: the box itself still blue, on top", at(150, 130) == 0x0000ff);
+            set([](core::Effects& e) { e.blur = 8; });
+            check("s375 blur: the box spills past its edge", at(97, 130) != 0xffffff, std::to_string(at(97, 130)));
+            check("s375 blur: its middle still blue", at(150, 130) == 0x0000ff);
+            set([](core::Effects& e) { e.feather = 12; });
+            check("s375 feather: nothing past the edge", at(97, 130) == 0xffffff);
+            check("s375 feather: just inside the edge, faded", ((at(101, 130) >> 16) & 0xff) > 0x80, std::to_string(at(101, 130)));
+            check("s375 feather: the middle full blue", at(150, 130) == 0x0000ff);
+            set([&](core::Effects& e) { e.shadow = true; e.shadow_swatch = blue; e.blur = 2; e.feather = 3; });
+            {
+                core::Doc back;
+                std::string err;
+                check("s375 json: effects kept", core::from_json(back, core::to_json(d), &err) && back.as<core::Frame>(fid)->fx == d.as<core::Frame>(fid)->fx, err);
+            }
+            const auto before = d.as<core::Frame>(fid)->fx;
+            j.undo();
+            check("s375 undo: one step puts the effects back", d.as<core::Frame>(fid)->fx.feather == 12 && !d.as<core::Frame>(fid)->fx.shadow);
+            j.redo();
+            check("s375 redo", d.as<core::Frame>(fid)->fx == before);
+            {   // the print PDF: the frame a picture with its see-through kept; the report says so
+                L::PdfOptions opt;
+                opt.only = {pg[0]};
+                opt.compress = false;
+                L::PdfReport rep;
+                std::string err;
+                const std::string out = (base / "fx.pdf").string();
+                const bool ok = L::export_print_pdf(d, out, opt, {}, &rep, &err);
+                bool said = false;
+                for (const auto& w : rep.warnings) said = said || w.find("Frames with effects drawn as 300 ppi pictures") != std::string::npos;
+                const auto b = slurp(out);
+                check("s375 print PDF: the frame a picture, its see-through a soft mask, the report says so",
+                      ok && said && b.find("/SMask") != std::string::npos, err);
+            }
+            {
+                cairo_surface_t* a = cairo_image_surface_create(CAIRO_FORMAT_A8, 41, 41);
+                cairo_surface_flush(a);
+                unsigned char* px = cairo_image_surface_get_data(a);
+                const int st = cairo_image_surface_get_stride(a);
+                for (int y = 15; y < 26; ++y) for (int x = 15; x < 26; ++x) px[y * st + x] = 255;
+                cairo_surface_mark_dirty(a);
+                L::blur_a8(a, 2);
+                long sum = 0;
+                for (int y = 0; y < 41; ++y) for (int x = 0; x < 41; ++x) sum += px[y * st + x];
+                check("s375 blur_a8: a square softened -- its middle near full, past its edge some, the ink kept",
+                      px[20 * st + 20] > 240 && px[20 * st + 13] > 0 && px[20 * st + 13] < 128 && std::abs(sum - 121L * 255) < 121L * 255 / 20,
+                      std::to_string(sum) + " mid " + std::to_string(px[20 * st + 20]) + " out " + std::to_string(px[20 * st + 13]));
+                cairo_surface_destroy(a);
+            }
+            {   // the Inspector: an Effects group -- Shadow on shows its rows
+                const auto items = core::frame_items(d, {fid}, "");
+                bool shadow = false, colour = false, feather = false, grouped = true;
+                for (const auto& f : items.front().fields) {
+                    shadow = shadow || (f.edit == "fx_shadow" && f.value == "On");
+                    colour = colour || (f.edit == "fx_swatch" && f.value == "fx blue");
+                    feather = feather || (f.edit == "fx_feather" && f.value == "3 pt");
+                    if (f.edit.rfind("fx_", 0) == 0) grouped = grouped && f.group == "Effects";
+                }
+                check("s375 inspector: Shadow, its colour, Feather -- under Effects", shadow && colour && feather && grouped);
+            }
+            check("s375 effects: through the door", d.strays() == 0);
+        }
+    }
+    // ── s377: pages as PNG / JPEG ───────────────────────────────────────────
+    {
+        std::cout << "\n-- s377: image export --\n";
+        core::Doc d;
+        core::load_sample(d);
+        const auto pg = d.pages().at(4);
+        const auto* page = d.as<core::Page>(pg);
+        const auto size = [&](const std::string& f) { std::error_code e2; return fs::exists(f, e2) ? static_cast<long>(fs::file_size(f, e2)) : -1L; };
+        const auto dims = [](const std::string& f, int& w, int& h) {
+            GdkPixbuf* pb = gdk_pixbuf_new_from_file(f.c_str(), nullptr);
+            if (!pb) return false;
+            w = gdk_pixbuf_get_width(pb);
+            h = gdk_pixbuf_get_height(pb);
+            g_object_unref(pb);
+            return true;
+        };
+        L::ImageOptions o;
+        o.pages = {pg};
+        o.ppi = 144;
+        std::string err;
+        L::ImageReport rep;
+        const std::string p9 = (base / "p9.png").string(), p0 = (base / "p0.png").string();
+        o.level = 9;
+        const bool a = L::export_images(d, p9, o, {}, &rep, &err);
+        o.level = 0;
+        const bool b = L::export_images(d, p0, o, {}, nullptr, &err);
+        int w = 0, h = 0;
+        check("s377 png: one page, one file, its size at 144 ppi", a && b && rep.files.size() == 1 && rep.files[0] == p9 && dims(p9, w, h) &&
+              w == static_cast<int>(std::lround(page->w * 2)) && h == static_cast<int>(std::lround(page->h * 2)), err + " " + std::to_string(w) + "x" + std::to_string(h));
+        check("s377 png: compression 9 smaller than 0", size(p9) > 0 && size(p9) < size(p0), std::to_string(size(p9)) + " / " + std::to_string(size(p0)));
+        check("s377 png: the ppi written (pHYs)", slurp(p9).find("pHYs") != std::string::npos);
+        const std::string j20 = (base / "q20.jpg").string(), j95 = (base / "q95.jpg").string();
+        o.jpeg = true;
+        o.quality = 20;
+        const bool c = L::export_images(d, j20, o, {}, nullptr, &err);
+        o.quality = 95;
+        const bool e = L::export_images(d, j95, o, {}, nullptr, &err);
+        check("s377 jpeg: written, quality 20 smaller than 95", c && e && slurp(j20).rfind("\xff\xd8", 0) == 0 && size(j20) < size(j95),
+              err + " " + std::to_string(size(j20)) + " / " + std::to_string(size(j95)));
+        o.jpeg = false;
+        o.bleed = true;
+        o.ppi = 72;
+        const std::string pb = (base / "bleed.png").string();
+        check("s377 bleed: the page and its bleed", L::export_images(d, pb, o, {}, nullptr, &err) && dims(pb, w, h) &&
+              w == static_cast<int>(std::lround(page->w + 2 * core::bleed_of(d, pg))), std::to_string(w));
+        const auto names = L::image_paths(d, (base / "book.png").string(), {d.pages()[0], d.pages()[5]});
+        check("s377 several pages: each its own file, named by folio", names.size() == 2 &&
+              names[0] == (base / ("book-" + d.folio(d.pages()[0]) + ".png")).string() && names[1] == (base / ("book-" + d.folio(d.pages()[5]) + ".png")).string(),
+              names.empty() ? "" : names[0]);
     }
     fs::remove_all(base, ec);
 }

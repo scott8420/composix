@@ -258,6 +258,21 @@ struct PathPoint {
     bool operator==(const PathPoint&) const = default;
 };
 
+// s375 (Scott): a frame's effects -- a drop shadow under it, its edges
+// feathered (faded in from its outline), all of it blurred. Drawn as a
+// picture of the frame (screen: at the zoom; PDF: 300 ppi); off by default.
+struct Effects {
+    bool        shadow = false;
+    std::string shadow_swatch;           // "" = black
+    double      shadow_opacity = 0.75;   // 0..1
+    double      shadow_dx = 4, shadow_dy = 4;   // points, down and right +
+    double      shadow_size = 5;         // points -- how soft (0: a hard shadow)
+    double      feather = 0;             // points in from the outline the frame fades over (0: none)
+    double      blur = 0;                // points -- the whole frame softened (0: none)
+    bool any() const { return shadow || feather > 0 || blur > 0; }
+    bool operator==(const Effects&) const = default;
+};
+
 struct Frame {
     std::string owner;                   // page or master id
     FrameKind   kind = FrameKind::Text;
@@ -276,6 +291,7 @@ struct Frame {
     double      stroke_w = 1;            // points
     double      fill_tint = 1, stroke_tint = 1;   // s021: of the swatch, 0.05..1 (a spot prints as a tint of its ink)
     double      opacity = 1;             // s021: the frame's fill, content and stroke, 0..1 (below 1: transparency)
+    Effects     fx;                      // s375: shadow, feather, blur
     // s025: a master's item: which pages it shows on (Any, or only Left /
     // Right ones -- a facing master's outside folios). A page's item: the
     // master item it OVERRIDES on that page ("" = its own), hiding that one.
@@ -2091,6 +2107,16 @@ void    guide_begin(DocJournal& j, Doc& d, const Doc::Id& guide);
 void    guide_set(DocJournal& j, Doc& d, const Doc::Id& guide, double pos);
 void    guide_remove_in_gesture(DocJournal& j, Doc& d, const Doc::Id& guide);
 bool    remove_guide(DocJournal& j, Doc& d, const Doc::Id& guide);
+// s375: the Guides manager -- a page's (or master's) own guides set exactly,
+// in one step: each row an existing guide (its id) or a new one (no id), its
+// place clamped to the page; an own guide not in the list goes. Returns the
+// ids of the guides made.
+struct GuideRow {
+    Doc::Id id;            // "" = a new guide
+    bool    vertical = true;
+    double  pos = 0;       // points from the left (vertical) / top edge
+};
+std::vector<Doc::Id> set_guides(DocJournal& j, Doc& d, const Doc::Id& owner, const std::vector<GuideRow>& rows);
 
 // s087: Build a generated list -- its entries (title, folio), worked out by
 // the layout (where each gathered paragraph lands), written into the list's
@@ -2534,6 +2560,9 @@ Rect frame_in_layout(const Doc& d, const std::vector<Placed>& pl, const Doc::Id&
 // The topmost of a placed page's OWN frames under (x, y), within `tol`
 // points; "" if none. Master items are not picked on a page (as InDesign).
 Doc::Id hit_frame(const Doc& d, const std::vector<Placed>& pl, double x, double y, double tol);
+// s376 (Scott): every one of them under (x, y), topmost first (at most
+// `most`; 0 = all) -- Ctrl+click digs down through them.
+std::vector<Doc::Id> hit_frames(const Doc& d, const std::vector<Placed>& pl, double x, double y, double tol, std::size_t most = 0);
 // s025: does master item `fid` show on `page`? (Its side matches the page's,
 // and the page hasn't overridden it.) Any non-page: true.
 bool master_item_on(const Doc& d, const Doc::Id& fid, const Doc::Id& page);

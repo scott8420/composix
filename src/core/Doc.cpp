@@ -7092,6 +7092,35 @@ bool remove_guide(DocJournal& j, Doc& d, const Doc::Id& id) {
     if (!d.as<Guide>(id)) return false;
     return j.run("Remove guide", {id}, [&] { d.put(id, std::nullopt); });
 }
+std::vector<Doc::Id> set_guides(DocJournal& j, Doc& d, const Doc::Id& owner, const std::vector<GuideRow>& rows) {
+    double w = 0, h = 0;
+    if (const auto* p = d.as<Page>(owner)) { w = p->w; h = p->h; }
+    else if (const auto* m = d.as<Master>(owner)) { w = m->w; h = m->h; }
+    else return {};
+    const auto own = guides_on(d, owner);
+    std::vector<Doc::Id> made;
+    j.run("Edit guides", own, [&] {
+        for (const auto& g : own) {
+            const bool kept = std::any_of(rows.begin(), rows.end(), [&](const GuideRow& r) { return r.id == g; });
+            if (!kept) d.put(g, std::nullopt);
+        }
+        for (const auto& r : rows) {
+            const double at = std::clamp(r.pos, 0.0, r.vertical ? w : h);
+            if (!r.id.empty() && std::find(own.begin(), own.end(), r.id) != own.end()) {
+                Guide g = *d.as<Guide>(r.id);
+                g.vertical = r.vertical;
+                g.pos = at;
+                d.put(r.id, g);
+            } else if (r.id.empty()) {
+                const auto id = d.fresh_id("guide");
+                d.put(id, Guide{owner, r.vertical, at});
+                made.push_back(id);
+            }
+        }
+        return made;
+    });
+    return made;
+}
 void frames_cancel(DocJournal& j) { j.cancel(); }
 
 const std::vector<Verb>& verbs() {
@@ -7207,6 +7236,10 @@ const std::vector<Verb>& verbs() {
          }},
         {"move_frames", [](DocJournal& j, Doc& d) { move_frames(j, d, {"frame.1", "frame.4"}, 9, -3); }},
         {"add_guide", [](DocJournal& j, Doc& d) { add_guide(j, d, "page.6", true, 100); }},
+        {"frame_effects", [](DocJournal& j, Doc& d) {   // s375: shadow, feather, blur
+             edit_frames(j, d, {"frame.1"}, "Effects", [](Frame& f) { f.fx.shadow = true; f.fx.feather = 6; f.fx.blur = 2; });
+         }},
+        {"set_guides", [](DocJournal& j, Doc& d) { set_guides(j, d, "page.6", {{"", true, 72.5}, {"", false, 144.25}}); }},   // s375
         {"add_text_frame", [](DocJournal& j, Doc& d) { add_frame(j, d, "page.8", FrameKind::Text, {54, 54, 200, 100}); }},
         {"add_image_frame", [](DocJournal& j, Doc& d) { add_frame(j, d, "page.8", FrameKind::Image, {54, 200, 200, 100}); }},
         {"add_shape", [](DocJournal& j, Doc& d) { add_frame(j, d, "page.8", FrameKind::Shape, {54, 400, 50, 50}); }},
@@ -8195,6 +8228,12 @@ Rect frame_in_layout(const Doc& d, const std::vector<Placed>& pl, const Doc::Id&
 }
 
 Doc::Id hit_frame(const Doc& d, const std::vector<Placed>& pl, double x, double y, double tol) {
+    const auto all = hit_frames(d, pl, x, y, tol, 1);
+    return all.empty() ? Doc::Id{} : all.front();
+}
+
+std::vector<Doc::Id> hit_frames(const Doc& d, const std::vector<Placed>& pl, double x, double y, double tol, std::size_t most) {
+    std::vector<Doc::Id> out;
     // Every placed page's frames, even off the page: a frame may hang onto
     // the pasteboard.
     for (const auto& p : pl) {
@@ -8205,14 +8244,15 @@ Doc::Id hit_frame(const Doc& d, const std::vector<Placed>& pl, double x, double 
             if (doc::frame_held(d, fr)) continue;   // s301: a locked frame isn't picked (s305: nor one on a locked / hidden layer)
             double bx = x - p.r.x, by = y - p.r.y;   // s228: in its box, before the turn
             to_box(fr, bx, by);
-            if (doc::has_outline(fr)) {   // s203: a line or a path by its outline, not its box
-                if (doc::shape_hit(fr, bx, by, tol)) return *it;
-                continue;
+            const bool in = doc::has_outline(fr) ? doc::shape_hit(fr, bx, by, tol)   // s203: a line or a path by its outline, not its box
+                                                 : Rect{fr.x - tol, fr.y - tol, fr.w + 2 * tol, fr.h + 2 * tol}.contains(bx, by);
+            if (in && std::find(out.begin(), out.end(), *it) == out.end()) {
+                out.push_back(*it);
+                if (most && out.size() >= most) return out;
             }
-            if (Rect{fr.x - tol, fr.y - tol, fr.w + 2 * tol, fr.h + 2 * tol}.contains(bx, by)) return *it;
         }
     }
-    return {};
+    return out;
 }
 
 bool master_item_on(const Doc& d, const Doc::Id& fid, const Doc::Id& page) {

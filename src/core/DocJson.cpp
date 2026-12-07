@@ -299,6 +299,12 @@ json to(const Record& r) {
             if (v.end_a) j["end_a"] = v.end_a;
             if (v.end_b) j["end_b"] = v.end_b;
             if (v.radius > 0) j["radius"] = v.radius;   // s205
+            if (v.fx != Effects{}) {   // s375
+                const auto& e = v.fx;
+                j["fx"] = {{"shadow", e.shadow}, {"shadow_swatch", e.shadow_swatch}, {"shadow_opacity", e.shadow_opacity},
+                           {"shadow_dx", e.shadow_dx}, {"shadow_dy", e.shadow_dy}, {"shadow_size", e.shadow_size},
+                           {"feather", e.feather}, {"blur", e.blur}};
+            }
             if (!v.subs.empty()) j["subs"] = v.subs;      // s211
             if (v.on_path) { j["on_path"] = true; j["path_from"] = v.path_from; }   // s216
             if (v.path_flip) j["path_flip"] = true;          // s218
@@ -684,6 +690,18 @@ std::optional<Record> from(const json& j) {
         v.cap = val(j, "cap", 0); v.join = val(j, "join", 0); v.dash = val(j, "dash", 0);   // s204
         v.end_a = val(j, "end_a", 0); v.end_b = val(j, "end_b", 0);
         v.radius = val(j, "radius", 0.0);   // s205
+        if (j.contains("fx") && j["fx"].is_object()) {   // s375
+            const auto& x = j["fx"];
+            auto& e = v.fx;
+            e.shadow = val(x, "shadow", false);
+            e.shadow_swatch = val<std::string>(x, "shadow_swatch", "");
+            e.shadow_opacity = std::clamp(val(x, "shadow_opacity", 0.75), 0.0, 1.0);
+            e.shadow_dx = std::clamp(val(x, "shadow_dx", 4.0), -1000.0, 1000.0);
+            e.shadow_dy = std::clamp(val(x, "shadow_dy", 4.0), -1000.0, 1000.0);
+            e.shadow_size = std::clamp(val(x, "shadow_size", 5.0), 0.0, 500.0);
+            e.feather = std::clamp(val(x, "feather", 0.0), 0.0, 500.0);
+            e.blur = std::clamp(val(x, "blur", 0.0), 0.0, 500.0);
+        }
         v.subs = val(j, "subs", std::vector<int>{});   // s211
         v.on_path = val(j, "on_path", false); v.path_from = val(j, "path_from", 0.0);   // s216
         v.path_flip = val(j, "path_flip", false); v.path_align = val(j, "path_align", 0);   // s218

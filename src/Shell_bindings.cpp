@@ -318,7 +318,9 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     add_action("send-back",     [this] { on_arrange(core::doc::Arrange::Back); });
     bind_context_actions();   // s074
     bind_path_actions();      // s214
+    bind_guide_actions();     // s375
     add_action("export-pdf",    sigc::mem_fun(*this, &Shell::on_export_pdf));   // s013
+    add_action("export-image",  sigc::mem_fun(*this, &Shell::on_export_image));   // s377
     add_action("export-epub",   sigc::mem_fun(*this, &Shell::on_export_epub));  // s369
     add_action("color-report",  sigc::mem_fun(*this, &Shell::on_color_report));   // s053
     add_action("dump-registry", sigc::mem_fun(*this, &Shell::on_dump_registry));
@@ -542,6 +544,7 @@ void Shell::bind_views() {  // bindings: navigator / tiles -> handlers
     m_nav.signal_move_pages().connect(sigc::mem_fun(*this, &Shell::on_nav_move_pages));      // s278
     m_nav.signal_context().connect(sigc::mem_fun(*this, &Shell::on_nav_context));            // s279
     m_nav.signal_master_insert().connect(sigc::mem_fun(*this, &Shell::on_nav_master_insert));
+    m_nav.signal_object_pick().connect(sigc::mem_fun(*this, &Shell::on_object_pick));   // s376
     m_nav.signal_layer_move().connect([this](const std::string& layer, const std::string& onto, bool above) {   // s341
         const bool did = core::doc::move_layer_by(m_journal, m_doc, layer, onto, above);
         if (auto lg = log::get(log::Area::Shell)) lg->info("layers: {} dropped {} {}: {}", layer, above ? "above" : "below", onto, did);

@@ -162,6 +162,7 @@ void Shell::refresh() {  // helper
     update_preflight();   // s024
     timer.lap(3);
     finish_flows();   // s106
+    layer_objects_sync();   // s376
 }
 
 // s068: up a level follows what's open -- enabled (and the views' back
@@ -258,6 +259,7 @@ void Shell::show_pick_now(const views::Pick& p, const std::vector<std::string>& 
             if (show.size() == 1 && m_doc.as<core::Page>(show.front())) show = core::spread_of(m_doc, show.front());
             cv.show_pages(show);
             cv.model_changed();
+            layer_objects_sync();   // s376: the pages on show -- their objects
             if (show.size() == 2 && (p.items.size() == 1 || core::spread_of(m_doc, show[0]) == show))
                 m_canvas_view.set_title("Pages " + m_doc.folio(show[0]) + "\u2013" + m_doc.folio(show[1]), 2);
             else

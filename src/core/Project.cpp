@@ -115,6 +115,7 @@ void mark_typed(std::vector<Field>& fields, double doc_unit = kPt) {
         {"msize", 72, 36, 5000}, {"mbleed", 72, 0, 72}, {"dpsize", 72, 36, 5000},   // s148; s354
         {"mgrid", 1, 0, 144}, {"split_gutter", 1, 0, 500}, {"drop_gap", 1, 0, 72}, {"autosize_min", 1, 0, 20000},   // s254   // s183   // s150 (Scott): a baseline grid of any measure, the presets beside
         {"pic_off", 72, -20000, 20000},   // s076
+        {"fx_sdx", 1, -1000, 1000}, {"fx_sdy", 1, -1000, 1000}, {"fx_ssize", 1, 0, 500}, {"fx_feather", 1, 0, 500}, {"fx_blur", 1, 0, 500},   // s375
         {"plindent", 1, 0, 1000}, {"prindent", 1, 0, 1000}, {"pfindent", 1, -1000, 1000}, {"pbefore", 1, 0, 1000}, {"pafter", 1, 0, 1000},   // s093
         {"ptop", 72, 0, 5000}, {"pbottom", 72, 0, 5000}, {"pinside", 72, 0, 5000}, {"poutside", 72, 0, 5000}};   // s062
     for (auto& f : fields)
@@ -123,7 +124,7 @@ void mark_typed(std::vector<Field>& fields, double doc_unit = kPt) {
     // s071: tints and opacity -- percentages typed, the presets beside.
     struct P { const char* key; double lo, hi = 100; };
     static const P pct[] = {{"fill_tint", 1}, {"stroke_tint", 1}, {"color_tint", 1}, {"col_rule_tint", 1},
-                            {"rule_a_t", 1}, {"rule_b_t", 1}, {"opacity", 0}, {"cell_tint", 5},   // s337: a cell's fill
+                            {"rule_a_t", 1}, {"rule_b_t", 1}, {"opacity", 0}, {"fx_sop", 0}, {"cell_tint", 5},   // s337: a cell's fill
                             {"hscale", kMinHScale, kMaxHScale}, {"lhscale", kMinHScale, kMaxHScale}};   // s366 (K3)
     for (auto& f : fields)
         for (const auto& p : pct)
@@ -254,6 +255,7 @@ std::string frame_group(const Field& f) {
         {"wrap", "Wrap"}, {"wrap_off", "Wrap"},
         {"fit", "Picture"}, {"pic_scale", "Picture"}, {"pic_off", "Picture"}, {"clip_path", "Picture"}, {"frame_image", "Picture"}};
     if (const auto it = by_edit.find(f.edit); it != by_edit.end()) return it->second;
+    if (f.edit.rfind("fx_", 0) == 0) return "Effects";   // s375
     if (f.edit.rfind("col_rule", 0) == 0) return "Columns";
     if (f.edit.rfind("poly", 0) == 0 || f.edit.rfind("star", 0) == 0) return "Fill & Stroke";
     if (f.label == "Story" || f.label == "Thread") return "Text Frame";
@@ -1073,6 +1075,15 @@ Outline project(const Doc& d, const std::string& dir, const std::vector<std::str
             }
             o.add({*it, G::Layers, l.name, badge, lth, fields});
         }
+        if (ls.empty()) {   // s376 (Scott): no layers made yet -- every frame is on the one the page has; it shows as Layer 1
+            const auto n = d.ids_of<Frame>().size();
+            Field act{"", "", "layer", {{"new", "New Layer"}}};
+            act.buttons = true;
+            Thumb lth{K::Section, 1, 1};
+            lth.rgb = 0x3585e3;
+            o.add({"layer.default", G::Layers, "Layer 1", "Active", lth,
+                   {{"Name", "Layer 1"}, {"Frames", n == 1 ? "1 frame" : std::to_string(n) + " frames"}, act}});
+        }
     }
 
     // ── Footnotes (s115): each one, story by story, in order ────────────────
@@ -1373,6 +1384,28 @@ std::vector<Item> frame_items(const Doc& d, const std::vector<std::string>& ids,
             fields.push_back({"Corner radius", f->radius > 0 ? pts(f->radius) + " pt" : std::string("Square"), "radius", rc});
         }
         fields.push_back({"Opacity", tint_text(f->opacity), "opacity", tint_choices(0)});   // s021
+        {   // s375 (Scott): effects -- a drop shadow, a feathered edge, a blur
+            const auto& e = f->fx;
+            const auto ptv = [&](double v, const char* none) { return v > 0 ? pts(v) + " pt" : std::string(none); };
+            const auto presets = [&](std::initializer_list<double> vs, const char* none) {
+                std::vector<Choice> c;
+                for (double v : vs) c.push_back({pts(v), v > 0 ? pts(v) + " pt" : std::string(none)});
+                return c;
+            };
+            fields.push_back({"Shadow", e.shadow ? "On" : "Off", "fx_shadow", {{"0", "Off"}, {"1", "On"}}});
+            if (e.shadow) {
+                std::vector<Choice> sw{{"", "Black"}};
+                for (const auto& id : d.ids_of<Swatch>()) sw.push_back({id, d.as<Swatch>(id)->name});
+                const auto* ss = d.as<Swatch>(e.shadow_swatch);
+                fields.push_back({"Shadow colour", ss ? ss->name : std::string("Black"), "fx_swatch", sw});
+                fields.push_back({"Shadow opacity", tint_text(e.shadow_opacity), "fx_sop", tint_choices(0)});
+                fields.push_back({"Shadow across", pts(e.shadow_dx) + " pt", "fx_sdx", presets({-6, -4, -2, 0, 2, 4, 6, 9}, "0 pt")});
+                fields.push_back({"Shadow down", pts(e.shadow_dy) + " pt", "fx_sdy", presets({-6, -4, -2, 0, 2, 4, 6, 9}, "0 pt")});
+                fields.push_back({"Shadow size", ptv(e.shadow_size, "Hard"), "fx_ssize", presets({0, 2, 5, 9, 14, 24}, "Hard")});
+            }
+            fields.push_back({"Feather", ptv(e.feather, "None"), "fx_feather", presets({0, 3, 6, 12, 18, 36}, "None")});
+            fields.push_back({"Blur", ptv(e.blur, "None"), "fx_blur", presets({0, 1, 2, 4, 8, 16}, "None")});
+        }
         // s025: a master's item shows on both sides, or one; a page's copy
         // of one says so and can go back.
         if (const auto* m = d.as<Master>(f->owner)) {

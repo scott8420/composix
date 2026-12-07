@@ -601,6 +601,17 @@ void part1() {
         const auto pl2 = core::layout_pages(d, {"page.6"});
         check("add_guide: one step, on its page", !g.empty() && j.size() == 1 && core::guides_on(d, "page.6").size() == 1);
         check("hit_guide: the page's own guide", core::hit_guide(d, pl2, 100, 302, 3) == g);
+        {   // s376: every frame under a point, topmost first -- Ctrl+click digs through them
+            const auto a = core::doc::add_frame(j, d, "page.6", core::FrameKind::Shape, {300, 300, 60, 60});
+            const auto b = core::doc::add_frame(j, d, "page.6", core::FrameKind::Shape, {310, 310, 60, 60});
+            const auto pl3 = core::layout_pages(d, {"page.6"});
+            const auto st = core::hit_frames(d, pl3, pl3[0].r.x + 320, pl3[0].r.y + 320, 1);
+            check("s376 hit_frames: both, the newer (on top) first", st.size() >= 2 && st[0] == b && st[1] == a);
+            check("s376 hit_frame: the top of them", core::hit_frame(d, pl3, pl3[0].r.x + 320, pl3[0].r.y + 320, 1) == b);
+            check("s376 hit_frames: at most one when asked", core::hit_frames(d, pl3, pl3[0].r.x + 320, pl3[0].r.y + 320, 1, 1).size() == 1);
+            j.undo();
+            j.undo();
+        }
         check("hit_guide: a master's guide isn't picked on the page", core::hit_guide(d, pl2, 54, 100, 3).empty());
         core::doc::guide_begin(j, d, g);
         core::doc::guide_set(j, d, g, 320);
@@ -623,6 +634,26 @@ void part1() {
             check("s153 snap: a dragged guide meets the margin", h3.hit() && std::abs(h3.line - 54) < 1e-9);
             const auto h4 = core::snap_any({303}, t3.ys, 6);
             check("s153 snap: ... and another guide", h4.hit() && std::abs(h4.line - 300) < 1e-9);
+        }
+        {   // s375: the Guides manager -- set exactly, one step
+            const auto before = core::guides_on(d, "page.6");
+            const auto steps = j.size();
+            std::vector<core::doc::GuideRow> rows;
+            for (const auto& id : before) rows.push_back({id, d.as<core::Guide>(id)->vertical, d.as<core::Guide>(id)->pos});
+            rows[0].pos = 123.456;
+            const auto gone = rows.back().id;
+            rows.pop_back();
+            rows.push_back({"", true, 9999});
+            const auto made = core::doc::set_guides(j, d, "page.6", rows);
+            check("s375 set_guides: one step", j.size() == steps + 1 && j.undo_label() == "Edit guides");
+            check("s375 set_guides: a guide placed exactly", d.as<core::Guide>(rows[0].id) && d.as<core::Guide>(rows[0].id)->pos == 123.456);
+            check("s375 set_guides: one left out goes", !d.as<core::Guide>(gone));
+            check("s375 set_guides: a new one made, kept on the page", made.size() == 1 && d.as<core::Guide>(made[0]) &&
+                  d.as<core::Guide>(made[0])->pos == d.as<core::Page>("page.6")->w);
+            j.undo();
+            check("s375 set_guides: undo puts them all back", core::guides_on(d, "page.6") == before && d.as<core::Guide>(gone) && !d.as<core::Guide>(made[0]));
+            check("s375 set_guides: not on the pasteboard", core::doc::set_guides(j, d, "", rows).empty() && j.can_redo());
+            check("s375 guides: through the door", d.strays() == 0);
         }
     }
 

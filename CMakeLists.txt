@@ -163,6 +163,8 @@ add_library(composix_layout STATIC
     src/layout/Epub.cpp         # s367: the reflowable book
     # s013: PDF export (cairo's PDF surface; images handed in by the app).
     src/layout/Export.cpp
+    src/layout/Effects.cpp      # s375: drop shadow, feather, blur
+    src/layout/ImageExport.cpp  # s377: pages as PNG / JPEG
     # s015: print PDF through Plate (page boxes, CMYK colour, subset fonts).
     src/layout/PlateExport.cpp
     src/layout/Preflight.cpp
@@ -180,6 +182,11 @@ target_include_directories(composix_layout PUBLIC include ${PANGOCAIRO_INCLUDE_D
 target_link_libraries(composix_layout PUBLIC composix_core plate_pango ${PANGOCAIRO_LIBRARIES} Threads::Threads)
 # s373: the EPUB carries the styles' fonts -- fontconfig finds the files,
 # FreeType reads each one's embedding licence (both come with Pango).
+# s377: pages exported as PNG / JPEG (its quality, level and ppi) through gdk-pixbuf (GTK's own).
+pkg_check_modules(PIXBUF REQUIRED gdk-pixbuf-2.0)
+target_include_directories(composix_layout PUBLIC ${PIXBUF_INCLUDE_DIRS})
+target_link_libraries(composix_layout PUBLIC ${PIXBUF_LIBRARIES})
+target_link_directories(composix_layout PUBLIC ${PIXBUF_LIBRARY_DIRS})
 pkg_check_modules(FONTS REQUIRED fontconfig freetype2)
 target_include_directories(composix_layout PUBLIC ${FONTS_INCLUDE_DIRS})
 target_link_libraries(composix_layout PUBLIC ${FONTS_LIBRARIES})
@@ -269,6 +276,9 @@ add_executable(composix
     src/Shell_colorreport.cpp
     src/Shell_swatch.cpp
     src/Shell_paths.cpp         # s214: Pathfinder, Offset Path, Outline Stroke
+    src/Shell_guides.cpp        # s375: the Guides manager
+    src/Shell_objects.cpp       # s376: the Layers card's objects
+    src/Shell_imgexport.cpp     # s377: Export Image (PNG / JPEG)
     src/Shell_libraries.cpp
     src/Shell_start.cpp
     src/Shell_preflight.cpp
@@ -312,7 +322,7 @@ target_link_directories(composix   PRIVATE ${GTKMM_LIBRARY_DIRS})
 target_compile_options(composix    PRIVATE ${GTKMM_CFLAGS_OTHER})
 # s192: the About window's version, and the session that built it (bump
 # COMPOSIX_BUILD with each session's ship, so the two machines can tell).
-set(COMPOSIX_BUILD "s374e")
+set(COMPOSIX_BUILD "s377")
 # s194: on the About window's file alone -- on the whole target, each bump
 # rebuilt every app file and missed ccache.
 set_source_files_properties(src/AboutWindow.cpp PROPERTIES
