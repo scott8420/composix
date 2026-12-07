@@ -77,6 +77,7 @@ json local_json(const Local& l) {
     if (l.ot) o["ot"] = ot_json(*l.ot);   // s264
     if (l.kern) o["kern"] = *l.kern;     // s265
     if (l.hscale) o["hscale"] = *l.hscale;   // s364
+    if (!l.family.empty()) o["family"] = l.family;   // s378b
     if (!l.link.empty()) o["link"] = l.link;   // s303
     return o;
 }
@@ -92,6 +93,7 @@ Local local_of_json(const json& l) {
     if (l.contains("ot")) o.ot = ot_of_json(l.at("ot"));   // s264
     if (l.contains("kern") && l.at("kern").is_number()) o.kern = l.at("kern").get<double>();   // s265
     if (l.contains("hscale") && l.at("hscale").is_number()) o.hscale = std::clamp(l.at("hscale").get<double>(), kMinHScale, kMaxHScale);   // s364
+    if (l.contains("family") && l.at("family").is_string()) o.family = l.at("family").get<std::string>();   // s378b
     o.link = val<std::string>(l, "link", "");   // s303
     return o;
 }
@@ -363,6 +365,7 @@ json to(const Record& r) {
                     if (p.over.keep_next) o["keep_next"] = *p.over.keep_next;     // s094
                     if (p.over.keep_lines) o["keep_lines"] = *p.over.keep_lines;
                     if (p.over.hyphenate) o["hyphenate"] = *p.over.hyphenate;
+                    if (p.over.leading) o["leading"] = *p.over.leading;   // s378
                     if (p.over.tabs) {   // s157
                         json tabs = json::array();
                         for (const auto& t : *p.over.tabs) tabs.push_back({{"pos", t.pos}, {"align", en(t.align)}, {"leader", t.leader}});
@@ -758,7 +761,8 @@ std::optional<Record> from(const json& j) {
                     if (o.contains("align")) para.over.align = de(o, "align", Align::Left);
                     for (const auto& [k, slot] : {std::pair<const char*, std::optional<double>*>{"left_indent", &para.over.left_indent},
                                                   {"right_indent", &para.over.right_indent}, {"first_indent", &para.over.first_indent},
-                                                  {"space_before", &para.over.space_before}, {"space_after", &para.over.space_after}})
+                                                  {"space_before", &para.over.space_before}, {"space_after", &para.over.space_after},
+                                                  {"leading", &para.over.leading}})   // s378
                         if (o.contains(k) && o.at(k).is_number()) *slot = o.at(k).get<double>();
                     if (o.contains("keep_next") && o.at("keep_next").is_boolean()) para.over.keep_next = o.at("keep_next").get<bool>() ? 1 : 0;   // s094
                     if (o.contains("keep_next") && o.at("keep_next").is_number_integer())   // s257: lines

@@ -177,11 +177,14 @@ std::vector<Item> frame_items(const Doc& d, const std::vector<std::string>& fram
 // s011: the text being edited -- Paragraph style / Character style (editable:
 // "pstyle" / "cstyle"), Selection. Mixed where the selection differs.
 struct TextPos;
-std::vector<Field> text_fields(const Doc& d, const std::string& story, TextPos a, TextPos b);
+// `fonts` (s378b): the installed families the Font row offers (null: Style's only).
+std::vector<Field> text_fields(const Doc& d, const std::string& story, TextPos a, TextPos b,
+                               const std::vector<std::string>* fonts = nullptr);
 // s336: typing in a table's cell -- which cell, its words' character style,
 // the selection, and the words' own formatting (the rows text_fields ends
 // with). No paragraph rows: a cell's paragraphs take the table's style.
-std::vector<Field> cell_text_fields(const Doc& d, const std::string& story, int para, int row, int col, TextPos a, TextPos b);
+std::vector<Field> cell_text_fields(const Doc& d, const std::string& story, int para, int row, int col, TextPos a, TextPos b,
+                                    const std::vector<std::string>* fonts = nullptr);
 // "Text frame", "3 frames".
 std::string frames_title(const std::vector<Item>& items);
 

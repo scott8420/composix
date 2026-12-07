@@ -426,9 +426,10 @@ struct Local {
     // s303: a hyperlink over these words -- a web address / mailto: (out of
     // the document), or "#" and an anchor's id (s304: to that place). "" none.
     std::string link;
+    std::string family;                   // s378b (Scott): the words' own font ("" the styles')
     bool empty() const {
         return bold < 0 && italic < 0 && size <= 0 && color.empty() && no_break < 0 && !tracking && !shift && position < 0 &&
-               caps < 0 && underline < 0 && strike < 0 && !ot && !kern && link.empty() && !hscale;
+               caps < 0 && underline < 0 && strike < 0 && !ot && !kern && link.empty() && !hscale && family.empty();
     }
     bool operator==(const Local&) const = default;
 };
@@ -461,9 +462,10 @@ struct ParaLocal {
     // s157 (Scott): the style holds the tab stops; a paragraph may have its
     // own (the tab ruler edits these), "Reset to style" drops them.
     std::optional<std::vector<TabStop>> tabs;
+    std::optional<double> leading;               // s378 (Scott): the paragraph's own leading, points
     bool empty() const {
         return !align && !left_indent && !right_indent && !first_indent && !space_before && !space_after && !keep_next &&
-               !hyphenate && !keep_lines && !tabs;
+               !hyphenate && !keep_lines && !tabs && !leading;
     }
     bool operator==(const ParaLocal&) const = default;
 };

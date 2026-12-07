@@ -276,6 +276,75 @@ void part10() {
               names[0] == (base / ("book-" + d.folio(d.pages()[0]) + ".png")).string() && names[1] == (base / ("book-" + d.folio(d.pages()[5]) + ".png")).string(),
               names.empty() ? "" : names[0]);
     }
+    // ── s378 (Scott): a paragraph's own leading -- under Size when typing ──
+    {
+        std::cout << "\n-- s378: a paragraph's own leading --\n";
+        core::Doc d;
+        core::DocJournal j{d};
+        d.set_door([&j] { return j.open(); });
+        core::load_sample(d);
+        const auto row = [](const std::vector<core::Field>& fs, const std::string& k) -> const core::Field* {
+            for (const auto& f : fs) if (f.edit == k) return &f;
+            return nullptr;
+        };
+        auto fs = core::text_fields(d, "story.1", {3, 0}, {3, 0});
+        const auto at = [&](const std::string& k) { for (std::size_t i = 0; i < fs.size(); ++i) if (fs[i].edit == k) return static_cast<long>(i); return -1L; };
+        check("s378 row: Leading right under Size", row(fs, "pleading") && at("pleading") == at("lsize") + 1, std::to_string(at("pleading")));
+        check("s378 row: Style's when the paragraph has none; typed", row(fs, "pleading") && row(fs, "pleading")->value == "Style's" && row(fs, "pleading")->unit == 1);
+        const auto line_h = [&](int para) {
+            const auto fl = L::flow_story(d, "story.1");
+            for (const auto& ft : fl.frames) for (const auto& l : ft.lines) if (l.para == para && l.cap == 0) return l.h;
+            return -1.0;
+        };
+        const double h0 = line_h(3), h4 = line_h(4);
+        const auto n0 = j.size();
+        check("s378 set: one step", core::doc::set_para_local(j, d, "story.1", {3, 0}, {3, 0}, "Leading", [](core::ParaLocal& o) { o.leading = 30; }) &&
+                                    j.size() == n0 + 1);
+        check("s378 layout: its lines 30 pt apart; the next paragraph's as they were", std::abs(line_h(3) - 30) < 0.01 && std::abs(line_h(4) - h4) < 0.01,
+              std::to_string(line_h(3)) + " / " + std::to_string(line_h(4)) + " was " + std::to_string(h4));
+        fs = core::text_fields(d, "story.1", {3, 0}, {3, 0});
+        check("s378 row: shows its own", row(fs, "pleading") && row(fs, "pleading")->value == "30 pt", row(fs, "pleading") ? row(fs, "pleading")->value : "");
+        check("s378 row: Mixed over paragraphs that differ", row(core::text_fields(d, "story.1", {3, 0}, {4, 0}), "pleading")->value == core::kMixed);
+        check("s378 save / read back", [&] {
+            core::Doc back;
+            return core::from_json(back, core::to_json(d)) && back.as<core::Story>("story.1")->paras.at(3).over.leading == 30.0; }());
+        check("s378 back to the style's", core::doc::clear_para_local(j, d, "story.1", {3, 0}, {3, 0}, {"leading"}) &&
+                                          d.as<core::Story>("story.1")->paras.at(3).over.empty() && std::abs(line_h(3) - h0) < 0.01);
+        j.undo();
+        check("s378 undo: its own again", d.as<core::Story>("story.1")->paras.at(3).over.leading == 30.0);
+
+        // s378b (Scott): the words' own font, above Size; and the canvas's page picture follows what's set in place
+        const std::vector<std::string> fams{"Serif", "Sans", "Monospace"};
+        fs = core::text_fields(d, "story.1", {3, 0}, {3, 5}, &fams);
+        check("s378b row: Font right above Size, Style's, the families offered",
+              row(fs, "lfont") && at("lfont") + 1 == at("lsize") && row(fs, "lfont")->value == "Style's" && row(fs, "lfont")->choices.size() == 4,
+              std::to_string(at("lfont")) + " " + std::to_string(at("lsize")));
+        L::FlowCache fc;
+        std::string pg;
+        for (const auto& ft : fc.get(d, "story.1").frames) for (const auto& l : ft.lines) if (l.para == 3 && pg.empty()) pg = d.as<core::Frame>(ft.frame)->owner;
+        const auto k0 = L::page_key(d, fc, pg);
+        check("s378b set: one step", core::doc::set_local(j, d, "story.1", {3, 0}, {3, 5}, "Font", [](core::Local& l) { l.family = "Monospace"; }));
+        fs = core::text_fields(d, "story.1", {3, 0}, {3, 5}, &fams);
+        check("s378b row: shows its own", row(fs, "lfont")->value == "Monospace");
+        L::FlowCache fc2;
+        check("s378b the page's key moves (the canvas draws it again)", !pg.empty() && !(L::page_key(d, fc2, pg) == k0), pg);
+        check("s378b save / read back", [&] {
+            core::Doc back;
+            if (!core::from_json(back, core::to_json(d))) return false;
+            const auto& r = back.as<core::Story>("story.1")->paras.at(3).runs;
+            return std::any_of(r.begin(), r.end(), [](const core::Run& x) { return x.local.family == "Monospace"; }); }());
+        j.undo();
+        L::FlowCache fc3;
+        const auto k1 = L::page_key(d, fc3, pg);
+        check("s378b undo: the key as it was", k1 == k0);
+        core::doc::set_local(j, d, "story.1", {3, 0}, {3, 5}, "Underline", [](core::Local& l) { l.underline = 1; });
+        L::FlowCache fc4;
+        check("s378b an underline set in place (no line moves): the key moves too", !(L::page_key(d, fc4, pg) == k0));
+        j.undo();
+        core::doc::set_para_local(j, d, "story.1", {3, 0}, {3, 0}, "Alignment", [](core::ParaLocal& o) { o.align = core::Align::Right; });
+        L::FlowCache fc5;
+        check("s378b a paragraph set right: the key moves", !(L::page_key(d, fc5, pg) == k0));
+    }
     fs::remove_all(base, ec);
 }
 

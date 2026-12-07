@@ -5393,6 +5393,7 @@ Style para_style(const Doc& d, const Para& p) {   // s093
     if (o.keep_lines) s.keep_lines = *o.keep_lines;
     if (o.hyphenate) s.hyphenate = *o.hyphenate;
     if (o.tabs) s.tabs = *o.tabs;   // s157
+    if (o.leading) s.leading = *o.leading;   // s378
     s.tracking += p.fit;   // s358: its fit, over everything
     return s;
 }
@@ -5423,6 +5424,7 @@ bool clear_para_local(DocJournal& j, Doc& d, const Doc::Id& story, TextPos a, Te
             else if (k == "keep_lines") o.keep_lines.reset();
             else if (k == "hyphenate") o.hyphenate.reset();
             else if (k == "tabs") o.tabs.reset();   // s157
+            else if (k == "leading") o.leading.reset();   // s378
         }
     });
 }

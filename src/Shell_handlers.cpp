@@ -1926,7 +1926,7 @@ void Shell::on_inspector_edit(const std::string& key, const std::string& choice)
         } else if (key.rfind("cell_", 0) == 0) {   // s337: the inspector's Cell group, typing in a cell
             did = cell_edit(key, choice);
         } else if (key == "local" || key == "lsize" || key == "lcolor" || key == "lnobreak" || key == "ltrack" || key == "lshift" ||
-                   key == "lpos" || key == "lcase" || key == "luline" || key == "lstrike" || key == "lkern" || key == "lhscale" || key.rfind("lot_", 0) == 0) {   // s030: formatting on the words (s263: and its character attributes)
+                   key == "lpos" || key == "lcase" || key == "luline" || key == "lstrike" || key == "lkern" || key == "lhscale" || key == "lfont" || key.rfind("lot_", 0) == 0) {   // s030: formatting on the words (s263: and its character attributes)
             if (key == "local" && (choice == "bold" || choice == "italic")) { activate_action(choice == "bold" ? "win.bold" : "win.italic"); return; }
             auto& cv = m_canvas_view.canvas();
             // s336: typing in a table's cell -- its words, through the cell's verb
@@ -1947,6 +1947,8 @@ void Shell::on_inspector_edit(const std::string& key, const std::string& choice)
                 did = set_local(a, b, "Clear overrides", [](core::Local& l) { l = {}; });
             else if (key == "lsize")
                 did = set_local(a, b, "Size", [&](core::Local& l) { l.size = std::stod(choice); });
+            else if (key == "lfont")   // s378b: "" -- the styles'
+                did = set_local(a, b, "Font", [&](core::Local& l) { l.family = choice; });
             else if (key == "lnobreak")   // s159
                 did = set_local(a, b, "No break", [&](core::Local& l) { l.no_break = std::clamp(std::stoi(choice), -1, 1); });
             else if (key == "ltrack" || key == "lshift") {   // s263
@@ -2102,6 +2104,16 @@ void Shell::on_inspector_edit(const std::string& key, const std::string& choice)
                                                 else if (key == "phyphenate") o.hyphenate = v != 0;
                                                 else o.keep_lines = v;
                                             });
+            cv.grab_focus();
+        } else if (key == "pleading") {   // s378 (Scott): the paragraph's own leading; 0 -- the style's
+            auto& cv = m_canvas_view.canvas();
+            if (!cv.editing()) return;
+            const auto [a, b] = cv.edit_range();
+            const double v = std::stod(choice);
+            did = core::doc::set_para_local(m_journal, m_doc, cv.edit_story_id(), a, b, "Leading", [&](core::ParaLocal& o) {
+                if (v > 0) o.leading = std::clamp(v, 1.0, 1296.0);
+                else o.leading.reset();
+            });
             cv.grab_focus();
         } else if (key == "palign" || key == "plindent" || key == "prindent" || key == "pfindent" || key == "pbefore" ||
                    key == "pafter") {   // s093: the paragraph's own settings
@@ -2435,7 +2447,7 @@ void Shell::on_canvas_selection() {  // handler
         const auto& c = cv.typing_cell();
         const auto [a, b] = cv.cell_range();
         m_inspected = {cv.cell_story()};
-        m_inspector.show("Text \u2014 a table's cell", "Editing", core::cell_text_fields(m_doc, cv.cell_story(), c.para, c.row, c.col, a, b));
+        m_inspector.show("Text \u2014 a table's cell", "Editing", core::cell_text_fields(m_doc, cv.cell_story(), c.para, c.row, c.col, a, b, &layout::font_families()));
         return;
     }
     // s011: typing in a frame -- the inspector is about the text.
@@ -2444,7 +2456,7 @@ void Shell::on_canvas_selection() {  // handler
         const auto [a, b] = cv.edit_range();
         m_inspected = {cv.edit_story_id()};
         m_inspector.show("Text \u2014 " + (st ? st->name : std::string("story")), "Editing",
-                         core::text_fields(m_doc, cv.edit_story_id(), a, b));
+                         core::text_fields(m_doc, cv.edit_story_id(), a, b, &layout::font_families()));
         return;
     }
     const auto& sel = cv.selection();

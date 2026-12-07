@@ -116,6 +116,7 @@ void mark_typed(std::vector<Field>& fields, double doc_unit = kPt) {
         {"mgrid", 1, 0, 144}, {"split_gutter", 1, 0, 500}, {"drop_gap", 1, 0, 72}, {"autosize_min", 1, 0, 20000},   // s254   // s183   // s150 (Scott): a baseline grid of any measure, the presets beside
         {"pic_off", 72, -20000, 20000},   // s076
         {"fx_sdx", 1, -1000, 1000}, {"fx_sdy", 1, -1000, 1000}, {"fx_ssize", 1, 0, 500}, {"fx_feather", 1, 0, 500}, {"fx_blur", 1, 0, 500},   // s375
+        {"pleading", 1, 0, 1296},   // s378
         {"plindent", 1, 0, 1000}, {"prindent", 1, 0, 1000}, {"pfindent", 1, -1000, 1000}, {"pbefore", 1, 0, 1000}, {"pafter", 1, 0, 1000},   // s093
         {"ptop", 72, 0, 5000}, {"pbottom", 72, 0, 5000}, {"pinside", 72, 0, 5000}, {"poutside", 72, 0, 5000}};   // s062
     for (auto& f : fields)
@@ -1584,7 +1585,7 @@ namespace {
 // s030 (s336: shared with a cell's words): formatting on the words
 // themselves, over the styles -- [a, b) of `stv` (a story, or a cell's
 // paragraphs as one).
-void word_rows(std::vector<Field>& out, const Doc& d, const Story& stv, TextPos a, TextPos b) {
+void word_rows(std::vector<Field>& out, const Doc& d, const Story& stv, TextPos a, TextPos b, const std::vector<std::string>* fonts) {
     const Story* st = &stv;
     // s030: formatting on the words themselves (over the styles).
     {
@@ -1596,6 +1597,11 @@ void word_rows(std::vector<Field>& out, const Doc& d, const Story& stv, TextPos 
         std::vector<Choice> co{{"", "Style's"}};
         for (const auto& id : d.ids_of<Swatch>()) co.push_back({id, d.as<Swatch>(id)->name});
         const auto* sw = d.as<Swatch>(l.color);
+        {   // s378b (Scott): the words' own font, above Size
+            std::vector<Choice> fc{{"", "Style's"}};
+            if (fonts) for (const auto& f : *fonts) fc.push_back({f, f});
+            out.push_back({"Font", l.family.empty() ? "Style's" : l.family, "lfont", fc});
+        }
         out.push_back({"Size", l.size > 0 ? pt(l.size) : "Style's", "lsize", sz});
         out.push_back({"Colour", sw ? sw->name : "Style's", "lcolor", co});
         // s159: No break on the words themselves (a character style's before).
@@ -1640,7 +1646,7 @@ void word_rows(std::vector<Field>& out, const Doc& d, const Story& stv, TextPos 
 }
 }  // namespace
 
-std::vector<Field> text_fields(const Doc& d, const std::string& story, TextPos a, TextPos b) {
+std::vector<Field> text_fields(const Doc& d, const std::string& story, TextPos a, TextPos b, const std::vector<std::string>* fonts) {
     std::vector<Field> out;
     const auto* st = d.as<Story>(story);
     if (!st || st->paras.empty()) return out;
@@ -1755,11 +1761,26 @@ std::vector<Field> text_fields(const Doc& d, const std::string& story, TextPos a
     std::size_t chars = 0;
     for (unsigned char c : sel) chars += (c & 0xC0) != 0x80;
     out.push_back({"Selection", a == b ? "Caret" : std::to_string(chars) + (chars == 1 ? " character" : " characters")});
-    word_rows(out, d, *st, a, b);
+    word_rows(out, d, *st, a, b, fonts);
+    {   // s378 (Scott): the paragraph's own leading, under Size -- "Style's" when it has none
+        const auto ptx = [](double v) { return pts(v) + " pt"; };
+        const auto lead = [&](const Para& p) { return p.over.leading ? ptx(*p.over.leading) : std::string("Style's"); };
+        std::string v = lead(st->paras[static_cast<std::size_t>(a.para)]);
+        for (int p = a.para + 1; p <= b.para; ++p)
+            if (lead(st->paras[static_cast<std::size_t>(p)]) != v) { v = kMixed; break; }
+        std::vector<Choice> lc{{"0", "Style's"}};
+        for (double x : {8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0}) lc.push_back({pts(x), ptx(x)});
+        std::vector<Field> one{{"Leading", v, "pleading", lc}};
+        mark_typed(one, unit_pt(d.settings().units));   // typed, as Size
+        const Field f = one.front();
+        auto at = std::find_if(out.begin(), out.end(), [](const Field& x) { return x.edit == "lsize"; });
+        out.insert(at == out.end() ? at : at + 1, f);
+    }
     return out;
 }
 
-std::vector<Field> cell_text_fields(const Doc& d, const std::string& story, int para, int row, int col, TextPos a, TextPos b) {   // s336
+std::vector<Field> cell_text_fields(const Doc& d, const std::string& story, int para, int row, int col, TextPos a, TextPos b,
+                                    const std::vector<std::string>* fonts) {   // s336
     std::vector<Field> out;
     const auto* t = doc::table_at(d, story, para);
     if (!t || doc::owner_of(*t, row, col) != std::pair<int, int>{row, col}) return out;
@@ -1857,7 +1878,7 @@ std::vector<Field> cell_text_fields(const Doc& d, const std::string& story, int 
     std::size_t chars = 0;
     for (unsigned char c : sel) chars += (c & 0xC0) != 0x80;
     out.push_back({"Selection", a == b ? "Caret" : std::to_string(chars) + (chars == 1 ? " character" : " characters")});
-    word_rows(out, d, st, a, b);
+    word_rows(out, d, st, a, b, fonts);
     return out;
 }
 

@@ -198,6 +198,7 @@ struct Book {
     std::string           chapter_style, sub_style;
     std::map<std::string, int> level;  // a style -> its heading level (1 - 3; a contents list's)
     std::set<std::string> used_para, used_char;
+    std::set<std::string> used_fam;   // s378b: the words' own fonts
     std::string           title, author, lang;
     bool                  hscale_seen = false;
     bool                  drop_seen = false;   // s374
@@ -315,6 +316,12 @@ std::string para_html(Book& b, const core::Para& p, const core::Style& ps, bool 
         std::ostringstream st;
         if (l.bold >= 0) st << "font-weight:" << (l.bold ? "bold" : "normal") << ";";
         if (l.italic >= 0) st << "font-style:" << (l.italic ? "italic" : "normal") << ";";
+        if (!l.family.empty()) {   // s378b
+            std::string fc = family_css(l.family);
+            std::replace(fc.begin(), fc.end(), '"', '\'');   // inside style="..."
+            st << "font-family:" << fc << ";";
+            if (!generic_family(l.family)) b.used_fam.insert(l.family);
+        }
         if (l.size > 0) st << "font-size:" << num(l.size / psize) << "em;";
         if (const auto c = colour_of(b.d, l.color, 1); !c.empty()) st << "color:" << c << ";";
         const auto look = core::char_look(ps, cs, &l);
@@ -350,6 +357,7 @@ std::string para_local_css(const core::Para& p, double size) {
     if (o.first_indent) st << "text-indent:" << num(*o.first_indent / size) << "em;";
     if (o.space_before) st << "margin-top:" << num(*o.space_before / size) << "em;";
     if (o.space_after) st << "margin-bottom:" << num(*o.space_after / size) << "em;";
+    if (o.leading && *o.leading > 0) st << "line-height:" << num(std::max(1.0, *o.leading / size)) << ";";   // s378
     return st.str();
 }
 
@@ -768,6 +776,7 @@ std::vector<std::pair<std::string, std::string>> epub_files(const core::Doc& d, 
         for (const auto* ids : {&b.used_para, &b.used_char})
             for (const auto& id : *ids)
                 if (const auto* s = d.as<core::Style>(id); s && !generic_family(s->family)) fams.insert(s->family);
+        for (const auto& f : b.used_fam) fams.insert(f);   // s378b
         std::ostringstream faces;
         std::map<std::string, std::string> href_of;   // a file -> its place in the book (a face shared, one copy)
         int fn = 0;

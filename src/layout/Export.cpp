@@ -481,6 +481,33 @@ std::uint32_t sample_page(const core::Doc& d, const core::Doc::Id& id, FlowCache
 }
 
 namespace {
+// s378b (Scott: "setting features of the text doesn't update"): everything
+// on a run's own formatting and a paragraph's own settings that changes how
+// a line looks -- the page's key had only the runs' bounds and styles, so a
+// colour, case, underline, feature or font set in place (the lines not
+// moving) left the page's old picture on the canvas.
+std::string local_key(const core::Local& L) {
+    std::string k = std::to_string(L.bold) + std::to_string(L.italic) + "|" + std::to_string(L.size) + L.color + "|" + std::to_string(L.no_break) +
+                    std::to_string(L.position) + std::to_string(L.caps) + std::to_string(L.underline) + std::to_string(L.strike) + "|" +
+                    std::to_string(L.tracking.value_or(-1e9)) + "|" + std::to_string(L.shift.value_or(-1e9)) + "|" +
+                    std::to_string(L.kern.value_or(-1e9)) + "|" + std::to_string(L.hscale.value_or(-1e9)) + "|" + L.link + "|" + L.family;
+    if (L.ot) {
+        const auto& o = *L.ot;
+        k += "|ot" + std::to_string(o.liga) + std::to_string(o.kern) + std::to_string(o.figures) + std::to_string(o.fig_space) + "." +
+             std::to_string(o.sset) + (o.dlig ? "d" : "-") + (o.frac ? "f" : "-") + (o.ordn ? "o" : "-") + (o.swsh ? "s" : "-");
+    }
+    return k;
+}
+std::string para_key(const core::Para& p) {
+    const auto& o = p.over;
+    const auto od = [](const std::optional<double>& v) { return v ? std::to_string(*v) : std::string("~"); };
+    std::string k = "P" + (o.align ? std::to_string(static_cast<int>(*o.align)) : std::string("~")) + od(o.left_indent) + od(o.right_indent) +
+                    od(o.first_indent) + od(o.space_before) + od(o.space_after) + od(o.leading) +
+                    (o.hyphenate ? (*o.hyphenate ? "h" : "n") : "~") + "|" + std::to_string(p.fit);
+    if (o.tabs) for (const auto& t : *o.tabs) k += "t" + std::to_string(t.pos) + std::to_string(static_cast<int>(t.align)) + t.leader;
+    return k;
+}
+
 // s330: what a table's row draws -- its cells' words and formatting, fills,
 // merges, and the table's look -- for the page's key (a row's place alone
 // misses a cell typed in).
@@ -506,10 +533,7 @@ std::string table_row_key(const core::Table& t, int r) {
                 k += "{" + p.style + "|";
                 for (const auto& run : p.runs) {
                     const auto& L = run.local;
-                    k += std::to_string(run.start) + "-" + std::to_string(run.end) + run.style + "(" + std::to_string(L.bold) + std::to_string(L.italic) +
-                         std::to_string(L.size) + L.color + std::to_string(L.position) + std::to_string(L.caps) + std::to_string(L.underline) +
-                         std::to_string(L.strike) + std::to_string(L.tracking.value_or(-1e9)) + std::to_string(L.shift.value_or(-1e9)) +
-                         std::to_string(L.kern.value_or(-1e9)) + std::to_string(L.hscale.value_or(-1e9)) + (L.ot ? "ot" : "") + L.link + ");";
+                    k += std::to_string(run.start) + "-" + std::to_string(run.end) + run.style + "(" + local_key(L) + ");";
                 }
                 k += "|" + p.text + "}";
             }
@@ -547,10 +571,10 @@ PageKey page_key(const core::Doc& d, FlowCache& flows, const core::Doc::Id& id) 
                 for (const auto& l : ft.lines) {
                     const auto& p = st->paras[static_cast<std::size_t>(l.para)];
                     std::string line = fid + "|" + p.style + "|" + std::to_string(l.col) + "|" + std::to_string(l.x) + "|" +
-                                       std::to_string(l.y) + "|" + std::to_string(l.w) + "|";
+                                       std::to_string(l.y) + "|" + std::to_string(l.w) + "|" + para_key(p) + "|";   // s378b: its own settings
                     for (const auto& r : p.runs)
                         if (r.end > l.start && r.start < l.end)
-                            line += std::to_string(r.start - l.start) + "-" + std::to_string(r.end - l.start) + r.style + ",";
+                            line += std::to_string(r.start - l.start) + "-" + std::to_string(r.end - l.start) + r.style + "(" + local_key(r.local) + "),";   // s378b
                     line += "|" + p.text.substr(static_cast<std::size_t>(l.start), static_cast<std::size_t>(l.end - l.start));
                     if (l.row >= 0 && !p.tables.empty()) line += "|" + table_row_key(p.tables.front(), l.row);   // s330: a table's row -- its cells
                     // s109: a footnote mark's number (it moves when one is added before).

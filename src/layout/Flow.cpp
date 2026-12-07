@@ -394,6 +394,7 @@ void apply_runs(PangoLayout* l, const core::Doc& d, const core::Para& p, int fro
         const auto& l = r.local;
         if (l.bold >= 0) add(pango_attr_weight_new(l.bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL));
         if (l.italic >= 0) add(pango_attr_style_new(l.italic ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL));
+        if (!l.family.empty()) add(pango_attr_family_new(l.family.c_str()));   // s378b
         if (l.size > 0) add(pango_attr_size_new(static_cast<int>(std::lround(l.size * PANGO_SCALE))));
         if (const auto* sw = d.as<core::Swatch>(l.color)) colour(sw, 1);
         // s260: its character look, where it differs from the paragraph's (or its size does).
