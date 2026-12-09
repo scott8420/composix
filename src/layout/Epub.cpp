@@ -226,6 +226,27 @@ int heading_of(const Book& b, const std::string& style) {
 // A paragraph's words as XHTML: runs as spans (a character style's class,
 // the words' own settings inline), links, marks dropped (a title / author
 // field filled in).
+// s379: a paragraph with no words -- empty, or only spaces / tabs / NBSPs
+// (an ODT's blank line) -- goes out as <p><br/></p>, not <p> </p>: readers
+// collapse a space-only paragraph to nothing and the blank line is lost.
+bool blank_text(const std::string& t) {
+    for (std::size_t i = 0; i < t.size();) {
+        const auto c = static_cast<unsigned char>(t[i]);
+        if (c == ' ' || c == '\t') { ++i; continue; }
+        if (c == 0xC2 && i + 1 < t.size() && static_cast<unsigned char>(t[i + 1]) == 0xA0) { i += 2; continue; }   // U+00A0
+        if (i + 2 < t.size()) {
+            const auto c1 = static_cast<unsigned char>(t[i + 1]), c2 = static_cast<unsigned char>(t[i + 2]);
+            const bool sp = (c == 0xE2 && c1 == 0x80 && (c2 <= 0x8B || c2 == 0xAF)) ||   // U+2000..200B, U+202F
+                            (c == 0xE2 && c1 == 0x81 && c2 == 0x9F) ||                    // U+205F
+                            (c == 0xE3 && c1 == 0x80 && c2 == 0x80) ||                    // U+3000
+                            (c == 0xEF && c1 == 0xBB && c2 == 0xBF);                      // U+FEFF
+            if (sp) { i += 3; continue; }
+        }
+        return false;
+    }
+    return true;
+}
+
 std::string para_html(Book& b, const core::Para& p, const core::Style& ps, bool is_note = false) {
     const std::string& t = p.text;
     const int n = static_cast<int>(t.size());
@@ -424,6 +445,7 @@ std::string table_html(Book& b, const core::Table& t, const std::string& para_st
                 b.used_para.insert(sty);
                 const core::Style qs = core::doc::para_style(b.d, q);
                 std::string inner = para_html(b, q, qs);
+                if (blank_text(q.text)) inner.clear();   // s379
                 h += "<p class=\"p-" + slug(sty) + "\">" + (inner.empty() ? "<br/>" : inner) + "</p>";
             }
             h += std::string("</") + tag + ">";
@@ -700,7 +722,7 @@ std::vector<std::pair<std::string, std::string>> epub_files(const core::Doc& d, 
             if (!p.style.empty()) open += " class=\"p-" + slug(p.style) + "\"";
             if (const auto css = para_local_css(p, ps.size > 0 ? ps.size : b.body); !css.empty()) open += " style=\"" + css + "\"";
             std::string inner = para_html(b, p, ps);
-            if (inner.empty()) inner = "<br/>";   // an empty paragraph keeps its line
+            if (inner.empty() || blank_text(p.text)) inner = "<br/>";   // an empty (or spaces-only, s379) paragraph keeps its line
             ch.body += open + ">" + inner + "</" + tag + ">\n";
             if (const auto fa = fig_after.find({sid, pi}); fa != fig_after.end()) ch.body += fa->second;
             ++ch.paras;

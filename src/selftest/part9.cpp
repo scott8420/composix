@@ -4966,6 +4966,7 @@ void part9() {
         st.paras.push_back({body, ""});
         st.paras.push_back({"style.h", "Two"});
         st.paras.push_back({body, "The oak."});
+        st.paras.push_back({body, " \t\xC2\xA0 "});   // s379: a blank line from an ODT -- spaces, a tab, an NBSP
         st.paras.push_back({"style.h", "Three"});
         st.paras.push_back({body, "The end."});
         j.run("Type", {"story.1"}, [&] { d.put("story.1", st); });
@@ -4976,7 +4977,7 @@ void part9() {
         check("the mimetype first", !files.empty() && files[0].first == "mimetype" && files[0].second == "application/epub+zip");
         check("the main story read", rep.stories.size() == 1 && rep.stories[0] == "story.1");
         check("three chapters, at the chapter style, named by it", rep.chapters.size() == 3 && rep.chapters[0].title == "One" &&
-                                                                   rep.chapters[2].title == "Three" && rep.paragraphs == 7,
+                                                                   rep.chapters[2].title == "Three" && rep.paragraphs == 8,
               std::to_string(rep.chapters.size()));
         std::map<std::string, std::string> by;
         for (const auto& [k, v] : files) by[k] = v;
@@ -5009,6 +5010,12 @@ void part9() {
               ch1.find("<h1 id=") != std::string::npos && ch1.find("&amp; thorn &lt;said&gt; &quot;she&quot;") != std::string::npos &&
                   ch1.find("<span class=\"c-style-em\">Rose</span>") != std::string::npos, ch1.substr(0, 600));
         check("an empty paragraph keeps its line", ch1.find("><br/></p>") != std::string::npos);
+        {   // s379: a spaces-only paragraph: <p><br/></p>, not <p> </p>
+            const auto& ch2 = by["OEBPS/text/ch002.xhtml"];
+            check("a spaces-only paragraph keeps its line as <br/>", ch2.find("><br/></p>") != std::string::npos &&
+                                                                     ch2.find("\xC2\xA0") == std::string::npos && ch2.find("> </p>") == std::string::npos,
+                  ch2);
+        }
         const auto& css = by["OEBPS/style.css"];
         check("the CSS: each style used -- sizes in em of the body's", css.find(".c-style-em{font-style:italic;}") != std::string::npos &&
                                                                        css.find("font-size:1.818em") != std::string::npos, css);
