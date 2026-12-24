@@ -2,6 +2,7 @@
 # Composix install (s331). Puts the built app where the desktop finds it:
 #
 #   ./install.sh                 for you only: ~/.local (no sudo)
+#   ./install.sh --release   build an optimised copy in build-release/, install that
 #   ./install.sh --system        for everyone: /usr/local (asks for sudo)
 #   ./install.sh --prefix DIR    anywhere else (sudo if DIR isn't yours)
 #   ./install.sh --build         build first (./build.sh), then install
@@ -18,6 +19,16 @@
 # recents and swatch library are never touched.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
+
+# --release (see above) may go anywhere on the line: note it, drop it from the
+# options the rest of this script reads.
+RELEASE=0
+BUILD_TREE=build
+rel_args=()
+for a in "$@"; do
+    if [ "$a" = --release ]; then RELEASE=1; BUILD_TREE=build-release; else rel_args+=("$a"); fi
+done
+set -- ${rel_args[@]+"${rel_args[@]}"}
 SRC="$(pwd)"
 APP_ID="io.github.scott8420.Composix"
 
@@ -29,17 +40,23 @@ while (( $# )); do
         --prefix) shift; [[ $# -gt 0 ]] || { echo "--prefix needs a folder" >&2; exit 1; }; prefix="$1" ;;
         --prefix=*) prefix="${1#--prefix=}" ;;
         --build) build=1 ;;
-        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1  (try --help)" >&2; exit 1 ;;
     esac
     shift
 done
 prefix="${prefix%/}"
 
-if (( build )); then ./build.sh; fi
-BIN="$SRC/build/composix"
+if [ "$RELEASE" = 1 ]; then
+    [ "${SKIP_DEPS:-0}" = 1 ] || ./build.sh --deps
+    cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-release --target composix -j"$(nproc)"
+else
+    if (( build )); then ./build.sh; fi
+fi
+BIN="$SRC/$BUILD_TREE/composix"
 if [[ ! -x "$BIN" ]]; then
-    echo "No build/composix here -- run ./build.sh first (or ./install.sh --build)." >&2
+    echo "No $BUILD_TREE/composix here -- run ./build.sh first (or ./install.sh --build)." >&2
     exit 1
 fi
 
